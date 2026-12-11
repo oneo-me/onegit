@@ -207,6 +207,19 @@ func (g Git) CommitsForRefs(path string, refSpecs []string) ([]Commit, error) {
 	return parseCommits(string(out)), nil
 }
 
+// HeadAncestors lists HEAD and every commit reachable from HEAD.
+func (g Git) HeadAncestors(path string) (map[string]bool, error) {
+	out, err := g.output(historyTimeout, path, "--no-optional-locks", "rev-list", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	ancestors := map[string]bool{}
+	for hash := range strings.FieldsSeq(string(out)) {
+		ancestors[hash] = true
+	}
+	return ancestors, nil
+}
+
 func parseCommits(out string) []Commit {
 	var commits []Commit
 	for record := range strings.SplitSeq(out, "\x00") {
@@ -993,19 +1006,23 @@ func (g Git) Tracking(path string) (Tracking, error) {
 	if t.Branch == "" {
 		return t, nil
 	}
+	if g.Unborn(path) {
+		if upstream, err := g.Run(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); err == nil {
+			t.Upstream = upstream
+		}
+		return t, nil
+	}
 	if upstream, err := g.Run(path, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"); err == nil {
 		t.Upstream = upstream
 		out, err := g.Run(path, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
 		if err != nil {
+			t.Upstream = ""
 			return t, err
 		}
 		if counts := strings.Fields(out); len(counts) == 2 {
 			t.Ahead, _ = strconv.Atoi(counts[0])
 			t.Behind, _ = strconv.Atoi(counts[1])
 		}
-		return t, nil
-	}
-	if g.Unborn(path) {
 		return t, nil
 	}
 	out, err := g.Run(path, "rev-list", "--count", "HEAD", "--not", "--remotes")

@@ -24,9 +24,11 @@ func (v *View) headTarget() (refTarget, bool) {
 	if v.repo.head == "" {
 		return refTarget{}, false
 	}
-	for _, n := range refLeaves(v.repo.refTrees.branches) {
-		if n.path == v.tracking.Branch {
-			return nodeTarget("branches", n), true
+	if branch := v.checkedOutBranch(); branch != "" {
+		for _, n := range refLeaves(v.repo.refTrees.branches) {
+			if n.path == branch {
+				return nodeTarget("branches", n), true
+			}
 		}
 	}
 	name := v.repo.head

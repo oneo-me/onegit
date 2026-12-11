@@ -49,16 +49,20 @@ func TestViewCommitActions(t *testing.T) {
 	}
 	app.ClosePopup()
 
-	// Non-ancestor commit shows Merge & Rebase and hides Interactive Rebase.
+	// Non-ancestor diverged commit shows Merge, Rebase, and enabled Interactive Rebase onto Here,
+	// without the ancestor-only Interactive Rebase submenu.
 	app.RightClick(commitRow("topic work"))
 	topicMenu := menuLabels(app)
-	for _, want := range []string{"Merge into 'main'…", "Rebase 'main' onto Here…", "Copy Commit SHA", "Copy Commit Info"} {
+	for _, want := range []string{"Merge into 'main'…", "Rebase 'main' onto Here…", "Interactively Rebase 'main' onto Here…", "Copy Commit SHA", "Copy Commit Info"} {
 		if !contains(topicMenu, want) {
 			t.Fatalf("%q missing from non-ancestor menu %v", want, topicMenu)
 		}
 	}
+	if it, ok := popupItem(app.PopupMenu, "Interactively Rebase 'main' onto Here…"); !ok || it.Disabled {
+		t.Fatalf("diverged non-ancestor Interactively Rebase = %+v, %v; want enabled", it, ok)
+	}
 	if contains(topicMenu, "Interactive Rebase") {
-		t.Fatalf("non-ancestor menu should hide Interactive Rebase: %v", topicMenu)
+		t.Fatalf("non-ancestor menu should hide Interactive Rebase submenu: %v", topicMenu)
 	}
 	app.ClosePopup()
 
@@ -255,4 +259,126 @@ func contains(list []string, item string) bool {
 		}
 	}
 	return false
+}
+
+func TestInteractiveRebaseRefFilterReflogTrackingAndDetachedHead(t *testing.T) {
+	repo := testRepo(t)
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("2\n"), 0644)
+	git(t, repo, "commit", "-q", "-am", "second")
+	os.WriteFile(filepath.Join(repo, "a.txt"), []byte("3\n"), 0644)
+	git(t, repo, "commit", "-q", "-am", "third")
+	git(t, repo, "switch", "-q", "-c", "topic", "HEAD~2")
+	os.WriteFile(filepath.Join(repo, "topic.txt"), []byte("topic\n"), 0644)
+	git(t, repo, "add", ".")
+	git(t, repo, "commit", "-q", "-m", "topic work")
+	git(t, repo, "switch", "-q", "main")
+
+	v, app, wait := startView(t, Options{Git: identity, Language: "en"})
+	v.SetPath(repo)
+	ready := func() bool { return !v.Loading() && !v.repo.loading && v.syncingOp() == "" && v.repo.loaded }
+	wait(func() bool { return ready() && v.tracking.Branch == "main" })
+
+	initHash, _ := v.git.Run(repo, "rev-parse", "HEAD~2")
+	secondHash, _ := v.git.Run(repo, "rev-parse", "HEAD~1")
+	thirdHash, _ := v.git.Run(repo, "rev-parse", "HEAD")
+	topicHash, _ := v.git.Run(repo, "rev-parse", "topic")
+
+	// checkedOutBranch falls back to repo.checkouts before async tracking resolves.
+	savedTracking := v.tracking
+	v.tracking = Tracking{}
+	if got := v.checkedOutBranch(); got != "main" {
+		t.Fatalf("checkedOutBranch fallback = %q, want %q", got, "main")
+	}
+	v.tracking = savedTracking
+
+	// Ref Filter excludes HEAD from v.repo.commits, yet isHeadAncestor still works via git.HeadAncestors.
+	app.RightClick("id:ref-branches/topic")
+	app.ChoosePopup("Filter Commits by This Ref")
+	wait(func() bool { return ready() && len(v.state.RefFilters[repo]) == 1 && len(v.repo.commits) == 2 })
+	if v.repo.head != thirdHash {
+		t.Fatalf("filtered repo.head = %q, want %q", v.repo.head, thirdHash)
+	}
+	if !v.isHeadAncestor(initHash) {
+		t.Fatal("expected initHash to remain a HEAD ancestor under Ref Filter")
+	}
+	if v.isHeadAncestor(topicHash) {
+		t.Fatal("expected topicHash not to be a HEAD ancestor under Ref Filter")
+	}
+	app.RightClick(commitRow("init"))
+	if _, ok := popupItem(app.PopupMenu, "Interactive Rebase", "Interactively Rebase 'main' to Here…"); !ok {
+		t.Fatalf("filtered ancestor menu missing Interactive Rebase submenu: %+v", app.PopupMenu)
+	}
+	app.ClosePopup()
+
+	// Clear Ref Filter and verify Reflog mode also preserves isHeadAncestor.
+	app.RightClick("id:ref-branches/topic")
+	app.ChoosePopup("Filter Commits by This Ref")
+	wait(func() bool { return ready() && len(v.state.RefFilters[repo]) == 0 && len(v.repo.commits) == 4 })
+
+	app.RightClick("id:all-commits")
+	app.ChoosePopup("Show Lost Commits (Reflog)")
+	wait(func() bool { return ready() && v.state.ShowReflog })
+	if !v.isHeadAncestor(initHash) || !v.isHeadAncestor(secondHash) {
+		t.Fatalf("expected init/second to be HEAD ancestors under Reflog")
+	}
+	app.RightClick("id:all-commits")
+	app.ChoosePopup("Show Lost Commits (Reflog)")
+	wait(func() bool { return ready() && !v.state.ShowReflog })
+
+	// Detached HEAD supports Interactive Rebase submenu, Reset 'HEAD' to Here…,
+	// and non-ancestor Merge/Rebase/Interactive Rebase onto Here.
+	git(t, repo, "checkout", "-q", "--detach", "HEAD")
+	v.Reload()
+	wait(func() bool {
+		return ready() && v.tracking.Branch == "" && v.checkedOutBranch() == "" && v.repo.head == thirdHash
+	})
+
+	app.RightClick(commitRow("second"))
+	if it, ok := popupItem(app.PopupMenu, "Interactive Rebase", "Interactively Rebase 'HEAD' to Here…"); !ok || it.Disabled {
+		t.Fatalf("detached HEAD ancestor Interactive Rebase = %+v, %v; want enabled", it, ok)
+	}
+	if it, ok := popupItem(app.PopupMenu, "Reset 'HEAD' to Here…"); !ok || it.Disabled {
+		t.Fatalf("detached HEAD Reset = %+v, %v; want enabled", it, ok)
+	}
+	app.ChoosePopup("Interactive Rebase", "Interactively Rebase 'HEAD' to Here…")
+	wait(func() bool { return v.interactive.open && !v.interactive.loading })
+	if len(v.interactive.rows) != 2 {
+		t.Fatalf("detached HEAD interactive rebase rows = %d, want 2", len(v.interactive.rows))
+	}
+	if sub := v.interactiveRebaseSubtitle(); !strings.Contains(sub, "'HEAD'") {
+		t.Fatalf("detached HEAD interactive rebase subtitle = %q, want 'HEAD'", sub)
+	}
+	app.Press("id:interactive-rebase-dialog >> id:cancel")
+
+	app.RightClick(commitRow("topic work"))
+	for _, want := range []string{"Merge into 'HEAD'…", "Rebase 'HEAD' onto Here…", "Interactively Rebase 'HEAD' onto Here…", "Reset 'HEAD' to Here…"} {
+		if it, ok := popupItem(app.PopupMenu, want); !ok || it.Disabled {
+			t.Fatalf("detached HEAD non-ancestor %q = %+v, %v; want enabled", want, it, ok)
+		}
+	}
+	app.ClosePopup()
+
+	// loadTracking preserves Branch even if rev-list fails on a broken upstream.
+	broken := testRepo(t)
+	brokenRefDir := filepath.Join(broken, ".git", "refs", "remotes", "origin")
+	if err := os.MkdirAll(brokenRefDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(brokenRefDir, "broken"), []byte("1111111111111111111111111111111111111111\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, broken, "config", "branch.main.remote", "origin")
+	git(t, broken, "config", "branch.main.merge", "refs/heads/broken")
+	tr, trErr := identity.Tracking(broken)
+	if trErr == nil {
+		t.Fatalf("expected rev-list error for broken upstream, got tracking %+v", tr)
+	}
+	if tr.Branch != "main" {
+		t.Fatalf("Tracking on broken upstream returned Branch=%q, want %q", tr.Branch, "main")
+	}
+	v.SetPath(broken)
+	wait(func() bool { return !v.Loading() && v.repo.loaded && v.tracking.Branch == "main" })
+	if v.tracking.Branch != "main" {
+		t.Fatalf("loadTracking wiped Branch on error: %+v", v.tracking)
+	}
 }

@@ -79,7 +79,7 @@ func (v *View) openInteractiveRebase(base string) {
 // rebaseRoot to include the root commit) with optional preset actions keyed by
 // commit hash.
 func (v *View) openInteractiveRebaseWithActions(base string, initialActions map[string]RebaseAction) {
-	if !v.canSync() || v.tracking.Branch == "" {
+	if !v.canSync() || v.repo.head == "" {
 		return
 	}
 	d := &v.interactive

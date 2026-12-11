@@ -67,7 +67,7 @@ func (v *View) canStage() bool {
 
 // canPull reports whether a pull may start, which needs a checked out
 // branch.
-func (v *View) canPull() bool { return v.canSync() && v.tracking.Branch != "" }
+func (v *View) canPull() bool { return v.canSync() && v.checkedOutBranch() != "" }
 
 // fetch updates the remote branches and tags from every remote.
 func (v *View) fetch() {
@@ -171,7 +171,7 @@ func (v *View) loadTracking() {
 		v.dispatch(func() {
 			if generation == v.trackingGeneration && !v.closed {
 				if err != nil {
-					tracking = Tracking{}
+					tracking = Tracking{Branch: tracking.Branch}
 				}
 				v.tracking = tracking
 				v.invalidate()
@@ -447,7 +447,8 @@ func (v *View) newRefDeletion(group string, n *refNode) (refDeletion, bool) {
 	case "branches":
 		if i := slices.IndexFunc(v.repo.checkouts, func(c Checkout) bool { return c.Branch == n.path }); i >= 0 {
 			dir := v.repo.checkouts[i].Path
-			if i == 0 || n.path == v.tracking.Branch || filepath.Clean(dir) == filepath.Clean(v.path) {
+			branch := v.checkedOutBranch()
+			if i == 0 || (branch != "" && n.path == branch) || samePath(dir, v.path) {
 				return d, false
 			}
 			d.worktree = dir

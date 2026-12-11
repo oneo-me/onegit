@@ -16,6 +16,7 @@ import (
 	"maps"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -354,14 +355,18 @@ type repositoryState struct {
 	signature string
 	// commits holds the history.
 	commits []Commit
-	// head is the commit the worktree has checked out, and root the
-	// repository main worktree path, shared by all of its worktrees.
-	head      string
-	root      string
-	refs      Refs
-	refTrees  refTrees
-	stashes   []Stash
-	checkouts []Checkout
+	// head is the commit the worktree has checked out, headAncestors holds
+	// HEAD and its ancestors, headDescendants holds strict descendants of
+	// HEAD, and root is the repository main worktree path, shared by all of
+	// its worktrees.
+	head            string
+	headAncestors   map[string]bool
+	headDescendants map[string]bool
+	root            string
+	refs            Refs
+	refTrees        refTrees
+	stashes         []Stash
+	checkouts       []Checkout
 	// remoteURLs maps each remote to its fetch URL, and github to whether it
 	// is hosted on GitHub.
 	remoteURLs  map[string]string
@@ -815,6 +820,7 @@ func (v *View) loadRepository() {
 		}
 		var commits []Commit
 		var head string
+		var headAncestors, headDescendants map[string]bool
 		reread := err == nil && signature != known
 		if reread {
 			if reflog {
@@ -826,13 +832,23 @@ func (v *View) loadRepository() {
 			}
 			head = headCommit(commits)
 			if head == "" {
-				cleanPath := filepath.Clean(filepath.FromSlash(path))
 				for _, c := range checkouts {
-					if filepath.Clean(filepath.FromSlash(c.Path)) == cleanPath {
+					if samePath(c.Path, path) {
 						head = c.Head
 						break
 					}
 				}
+			}
+			if err == nil && head != "" {
+				if reflog || len(filterSpecs) > 0 {
+					if revAncestors, revErr := git.HeadAncestors(path); revErr == nil {
+						headAncestors = revAncestors
+					}
+				}
+				if headAncestors == nil {
+					headAncestors = computeHeadAncestors(commits, head)
+				}
+				headDescendants = computeHeadDescendants(commits, head)
 			}
 		}
 		v.dispatch(func() {
@@ -867,10 +883,84 @@ func (v *View) loadRepository() {
 			v.keepStash()
 			if reread {
 				v.repo.signature, v.repo.commits, v.repo.head = signature, commits, head
+				v.repo.headAncestors, v.repo.headDescendants = headAncestors, headDescendants
 				v.applyHistory()
 			}
 		})
 	}()
+}
+
+// samePath reports whether two filesystem paths refer to the same location,
+// normalizing separators and comparing case-insensitively on Windows.
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return a == b
+	}
+	ca := filepath.Clean(filepath.FromSlash(a))
+	cb := filepath.Clean(filepath.FromSlash(b))
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(ca, cb)
+	}
+	return ca == cb
+}
+
+// computeHeadAncestors returns HEAD and every commit reachable from HEAD by
+// walking parent edges in commits.
+func computeHeadAncestors(commits []Commit, head string) map[string]bool {
+	if head == "" {
+		return nil
+	}
+	byHash := make(map[string]Commit, len(commits))
+	for _, c := range commits {
+		byHash[c.Hash] = c
+	}
+	ancestors := map[string]bool{head: true}
+	queue := []string{head}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		c, ok := byHash[cur]
+		if !ok {
+			continue
+		}
+		for _, p := range c.Parents {
+			if !ancestors[p] {
+				ancestors[p] = true
+				queue = append(queue, p)
+			}
+		}
+	}
+	return ancestors
+}
+
+// computeHeadDescendants returns every strict descendant of HEAD by reversing
+// parent edges in commits and walking forward from HEAD.
+func computeHeadDescendants(commits []Commit, head string) map[string]bool {
+	if head == "" {
+		return nil
+	}
+	children := make(map[string][]string, len(commits))
+	for _, c := range commits {
+		for _, p := range c.Parents {
+			children[p] = append(children[p], c.Hash)
+		}
+	}
+	descendants := map[string]bool{}
+	queue := append([]string(nil), children[head]...)
+	for _, ch := range queue {
+		descendants[ch] = true
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, ch := range children[cur] {
+			if !descendants[ch] {
+				descendants[ch] = true
+				queue = append(queue, ch)
+			}
+		}
+	}
+	return descendants
 }
 
 type errorText string
@@ -1498,7 +1588,8 @@ func disclosureArrow(cx *core.Scope, open func() bool) core.Node {
 func (v *View) currentRef(group string, n *refNode) bool {
 	switch group {
 	case "branches":
-		return n.path == v.tracking.Branch
+		branch := v.checkedOutBranch()
+		return branch != "" && n.path == branch
 	case "remotes":
 		return n.path == v.tracking.Upstream
 	case "tags":
@@ -1678,15 +1769,14 @@ func (v *View) worktreeRemoveDialogView(cx *core.Scope) core.Node {
 func (v *View) worktreeRows(cx *core.Scope, checkouts []Checkout) []core.Node {
 	var mainPath string
 	if len(v.repo.checkouts) > 0 {
-		mainPath = path.Clean(filepath.ToSlash(v.repo.checkouts[0].Path))
+		mainPath = v.repo.checkouts[0].Path
 	}
 	var rows []core.Node
 	for _, item := range checkouts {
 		w := item
 		id := "worktrees/" + w.Path
-		cleanW := path.Clean(filepath.ToSlash(w.Path))
-		isMain := mainPath != "" && cleanW == mainPath
-		shown := func() bool { return cleanW == path.Clean(filepath.ToSlash(v.path)) }
+		isMain := mainPath != "" && samePath(w.Path, mainPath)
+		shown := func() bool { return samePath(w.Path, v.path) }
 		tip := w.Path
 		if w.Branch != "" {
 			tip = w.Branch + "\n" + tip

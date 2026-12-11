@@ -46,13 +46,13 @@ func (v *View) resetDialogView(cx *core.Scope) core.Node {
 	}
 	return v.dialogNode(cx, dialogSpec{open: &d.open, width: 440, testID: "reset-dialog",
 		title: func() string {
-			if v.tracking.Branch == "" {
+			if v.checkedOutBranch() == "" {
 				return v.text("ref_reset_head_title")
 			}
 			return v.text("ref_reset_title")
 		},
 		description: func() string {
-			if v.tracking.Branch == "" {
+			if v.checkedOutBranch() == "" {
 				return v.text("ref_reset_head_description")
 			}
 			return v.textf("ref_reset_description", map[string]any{"Name": d.target.name, "Current": v.checkedOutName()})
@@ -270,7 +270,7 @@ func (v *View) pushTagDialogView(cx *core.Scope) core.Node {
 // checkedOutChoice names the branch the worktree has checked out, or HEAD.
 func (v *View) checkedOutChoice(cx *core.Scope) core.Node {
 	icon := lucide.GitBranch
-	if v.tracking.Branch == "" {
+	if v.checkedOutBranch() == "" {
 		icon = lucide.CircleDot
 	}
 	return choice(cx, icon, v.checkedOutName())

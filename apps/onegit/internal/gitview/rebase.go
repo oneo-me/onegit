@@ -28,7 +28,7 @@ type rebaseDialog struct {
 // openRebase opens the rebase dialog for t, reading the branches the rebase
 // moves and testing it for conflicts in the background.
 func (v *View) openRebase(t refTarget) {
-	if !v.canSync() || v.tracking.Branch == "" {
+	if !v.canSync() || v.repo.head == "" {
 		return
 	}
 	d := rebaseDialog{
@@ -38,7 +38,11 @@ func (v *View) openRebase(t refTarget) {
 	v.rebase = d
 	v.invalidate()
 	path, git := v.path, v.git
-	source, destination := "refs/heads/"+v.tracking.Branch, t.rev()
+	source := "HEAD"
+	if branch := v.checkedOutBranch(); branch != "" {
+		source = "refs/heads/" + branch
+	}
+	destination := t.rev()
 	go func() {
 		hash, err := git.Run(path, "rev-parse", "--verify", destination+"^{commit}")
 		var branches []string

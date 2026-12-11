@@ -3,6 +3,7 @@ package gitview
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -453,5 +454,118 @@ func TestForkMenusWorktreesStashesDiffAndCommitMessage(t *testing.T) {
 	app.ChoosePopup("Copy Short SHA")
 	if app.Clipboard != v.repo.commits[0].Short {
 		t.Fatalf("commit message copied short SHA = %q, want %q", app.Clipboard, v.repo.commits[0].Short)
+	}
+}
+
+func TestInteractiveRebaseRemoteBranchAndNonAncestorMenus(t *testing.T) {
+	g := Git{}.withEnv("GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	dir := tempDir(t)
+	origin := filepath.Join(dir, "origin.git")
+	git(t, dir, "init", "-q", "--bare", "-b", "main", origin)
+	seed := filepath.Join(dir, "seed")
+	git(t, dir, "clone", "-q", origin, seed)
+	os.WriteFile(filepath.Join(seed, "a.txt"), []byte("1\n"), 0o644)
+	git(t, seed, "add", ".")
+	git(t, seed, "commit", "-q", "-m", "init")
+	git(t, seed, "push", "-q", "origin", "main")
+
+	mine := filepath.Join(dir, "mine")
+	git(t, dir, "clone", "-q", origin, mine)
+	// Advance origin/main ahead of mine's main (fast-forward descendant scenario).
+	os.WriteFile(filepath.Join(seed, "a.txt"), []byte("2\n"), 0o644)
+	git(t, seed, "commit", "-q", "-am", "upstream-ahead")
+	git(t, seed, "push", "-q", "origin", "main")
+	git(t, mine, "fetch", "-q", "origin")
+	git(t, mine, "branch", "same-as-head")
+
+	v, app, wait := startView(t, Options{Language: "en", Git: g})
+	v.SetPath(mine)
+	ready := func() bool { return !v.Loading() && !v.repo.loading && v.syncingOp() == "" && v.repo.loaded }
+	wait(func() bool { return ready() && v.tracking.Branch == "main" })
+
+	aheadHash, _ := g.Run(mine, "rev-parse", "origin/main")
+	if !v.isHeadDescendant(aheadHash) {
+		t.Fatalf("expected origin/main (%s) to be a strict descendant of HEAD (%s)", aheadHash, v.repo.head)
+	}
+
+	// 1. Remote branch menu (sidebar) includes Interactively Rebase, disabled when origin/main is a fast-forward descendant.
+	app.Press("id:group-remotes")
+	app.RightClick("id:ref-remotes/origin/main")
+	if it, ok := popupItem(app.PopupMenu, "Interactively Rebase 'main' onto 'origin/main'…"); !ok || !it.Disabled {
+		t.Fatalf("fast-forward remote sidebar menu Interactively Rebase = %+v, %v; want disabled", it, ok)
+	}
+	app.ClosePopup()
+
+	// 2. Local branch at same commit as HEAD shows Interactively Rebase disabled rather than hiding it.
+	app.RightClick("id:ref-branches/same-as-head")
+	if it, ok := popupItem(app.PopupMenu, "Interactively Rebase 'main' onto 'same-as-head'…"); !ok || !it.Disabled {
+		t.Fatalf("same-as-head local branch Interactively Rebase = %+v, %v; want disabled", it, ok)
+	}
+	app.ClosePopup()
+
+	// 3. Remote branch ref pill on commit row includes Interactively Rebase (disabled on fast-forward descendant).
+	app.Press("id:all-commits")
+	app.RightClick("id:commit-ref-pill-remotes/origin/main >> nth=0")
+	if it, ok := popupItem(app.PopupMenu, "Interactively Rebase 'main' onto 'origin/main'…"); !ok || !it.Disabled {
+		t.Fatalf("fast-forward remote pill Interactively Rebase = %+v, %v; want disabled", it, ok)
+	}
+	app.ClosePopup()
+
+	// 4. Non-ancestor fast-forward commit menu includes Interactively Rebase onto Here disabled.
+	app.RightClick(commitRow("upstream-ahead"))
+	if it, ok := popupItem(app.PopupMenu, "Rebase 'main' onto Here…"); !ok || it.Disabled {
+		t.Fatalf("fast-forward commit Rebase onto Here = %+v, %v; want enabled", it, ok)
+	}
+	if it, ok := popupItem(app.PopupMenu, "Interactively Rebase 'main' onto Here…"); !ok || !it.Disabled {
+		t.Fatalf("fast-forward commit Interactively Rebase onto Here = %+v, %v; want disabled", it, ok)
+	}
+	app.ClosePopup()
+
+	// 5. Diverge main from origin/main: remote branch (sidebar & pill) and non-ancestor commit enable Interactive Rebase.
+	os.WriteFile(filepath.Join(mine, "local.txt"), []byte("local\n"), 0o644)
+	git(t, mine, "add", ".")
+	git(t, mine, "commit", "-q", "-m", "local-work")
+	localHash, _ := g.Run(mine, "rev-parse", "HEAD")
+	v.Reload()
+	wait(func() bool { return ready() && v.repo.head == localHash })
+	if v.isHeadDescendant(aheadHash) {
+		t.Fatal("expected diverged origin/main not to be a descendant of HEAD")
+	}
+
+	app.RightClick("id:ref-remotes/origin/main")
+	if it, ok := popupItem(app.PopupMenu, "Interactively Rebase 'main' onto 'origin/main'…"); !ok || it.Disabled {
+		t.Fatalf("diverged remote sidebar Interactively Rebase = %+v, %v; want enabled", it, ok)
+	}
+	app.ClosePopup()
+
+	app.RightClick("id:commit-ref-pill-remotes/origin/main >> nth=0")
+	if it, ok := popupItem(app.PopupMenu, "Interactively Rebase 'main' onto 'origin/main'…"); !ok || it.Disabled {
+		t.Fatalf("diverged remote pill Interactively Rebase = %+v, %v; want enabled", it, ok)
+	}
+	app.ClosePopup()
+
+	app.RightClick(commitRow("upstream-ahead"))
+	if it, ok := popupItem(app.PopupMenu, "Interactively Rebase 'main' onto Here…"); !ok || it.Disabled {
+		t.Fatalf("diverged commit Interactively Rebase onto Here = %+v, %v; want enabled", it, ok)
+	}
+	app.ChoosePopup("Interactively Rebase 'main' onto Here…")
+	wait(func() bool { return v.interactive.open && !v.interactive.loading })
+	if len(v.interactive.rows) != 1 || v.interactive.rows[0].Commit.Subject != "local-work" {
+		t.Fatalf("diverged interactive rebase rows = %+v, want [local-work]", v.interactive.rows)
+	}
+	app.Press("id:interactive-rebase-dialog >> id:cancel")
+}
+
+func TestSamePath(t *testing.T) {
+	if !samePath("/a/b/", "/a/b") {
+		t.Fatal("expected trailing slash normalization")
+	}
+	if samePath("", "/a/b") || !samePath("", "") {
+		t.Fatal("unexpected empty path comparison")
+	}
+	if runtime.GOOS == "windows" {
+		if !samePath(`C:\Users\Demo\Repo`, `c:/users/demo/repo/`) {
+			t.Fatal("expected case-insensitive and separator-normalized path match on Windows")
+		}
 	}
 }
