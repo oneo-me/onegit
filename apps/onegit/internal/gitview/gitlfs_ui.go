@@ -116,6 +116,21 @@ func (v *View) lfsUnlockFile(relPath string, force bool) {
 	})
 }
 
+// runLFSAction executes a repository-level Git LFS command (pull, fetch, prune).
+func (v *View) runLFSAction(fn func(c gitlfs.Client, path string) error) {
+	if !v.canSync() {
+		return
+	}
+	client := v.lfsClient()
+	v.write(opLFS, v.text("lfs_action_failed"), func(_ Git, path string) error {
+		return fn(client, path)
+	}, func() {
+		if v.lfs.open {
+			v.reloadLFS()
+		}
+	})
+}
+
 // lfsDialogView displays Tracked Patterns, Files, and Locks tabs for Git LFS.
 func (v *View) lfsDialogView(cx *core.Scope) core.Node {
 	d := &v.lfs

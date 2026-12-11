@@ -42,6 +42,7 @@ func (v *View) submoduleGroupMenu() []core.MenuItem {
 	g := &menuGroups{}
 	g.item(v.text("submodule_add"), !can, v.openAddSubmodule)
 	g.group()
+	g.item(v.text("submodule_init_all"), !can, func() { v.initSubmodule("") })
 	g.item(v.text("submodule_update_all"), !can, func() { v.updateSubmodule("") })
 	g.item(v.text("submodule_sync_all"), !can, func() { v.syncSubmodule("") })
 	return g.items
@@ -89,9 +90,10 @@ func (v *View) submoduleRows(cx *core.Scope, list []Submodule) []core.Node {
 // submoduleMenu is a submodule row's context menu.
 func (v *View) submoduleMenu(cx *core.Scope, sub Submodule, fullPath string) []core.MenuItem {
 	can := v.canSync()
+	uninit := sub.State == SubmoduleUninitialized
 	g := &menuGroups{}
 	if v.opts.OpenRepository != nil {
-		g.item(v.text("submodule_open"), false, func() { v.opts.OpenRepository(fullPath) })
+		g.item(v.text("submodule_open"), uninit, func() { v.opts.OpenRepository(fullPath) })
 	}
 	if v.opts.OpenFile != nil {
 		g.item(v.text("open_folder"), false, func() {
@@ -102,16 +104,37 @@ func (v *View) submoduleMenu(cx *core.Scope, sub Submodule, fullPath string) []c
 			}()
 		})
 	}
+	if v.opts.RevealFile != nil {
+		g.item(v.text("show_in_file_manager"), false, func() { go v.opts.RevealFile(fullPath) })
+	}
+	if v.opts.OpenInTerminal != nil {
+		g.item(v.text("open_in_terminal"), false, func() { go v.opts.OpenInTerminal(fullPath) })
+	}
+	if v.opts.OpenInEditor != nil {
+		g.item(v.text("open_in_editor"), false, func() { go v.opts.OpenInEditor(fullPath) })
+	}
+	if repo, ok := hostingRepoForURL(sub.URL); ok {
+		g.group()
+		g.item(v.viewOnProviderLabel(repo), false, func() { v.openURL(cx, repo.HomeURL()) })
+	}
 	g.group()
 	g.item(v.text("submodule_init"), !can, func() { v.initSubmodule(sub.Path) })
 	g.item(v.text("submodule_update"), !can, func() { v.updateSubmodule(sub.Path) })
 	g.item(v.text("submodule_sync"), !can, func() { v.syncSubmodule(sub.Path) })
 	g.group()
 	g.item(v.text("submodule_remove"), !can, func() { v.openRemoveSubmodule(sub.Path) })
-	if sub.URL != "" {
-		g.group()
-		g.item(v.text("remote_copy_url"), false, func() { cx.SetClipboard(sub.URL) })
+	g.group()
+	copyItems := []core.MenuItem{
+		{Label: v.text("submodule_copy_path"), OnSelect: func() { cx.SetClipboard(sub.Path) }},
+		{Label: v.text("copy_full_path"), OnSelect: func() { cx.SetClipboard(fullPath) }},
 	}
+	if sub.URL != "" {
+		copyItems = append(copyItems, core.MenuItem{Label: v.text("remote_copy"), OnSelect: func() { cx.SetClipboard(sub.URL) }})
+	}
+	if sub.Commit != "" {
+		copyItems = append(copyItems, core.MenuItem{Label: v.text("copy_commit_sha"), OnSelect: func() { cx.SetClipboard(sub.Commit) }})
+	}
+	g.submenu(v.text("copy_menu"), false, copyItems)
 	return g.items
 }
 

@@ -9,18 +9,27 @@ import (
 )
 
 // stashDialog takes the message of a new stash, or of a stash of the chosen
-// files when partial is set.
+// files when partial is set, or staged changes only when staged is set.
 type stashDialog struct {
 	open    bool
 	message string
 	files   []FileChange
 	partial bool
+	staged  bool
 }
 
 // openStash opens the dialog saving the worktree's changes to a new stash.
 func (v *View) openStash() {
 	if v.canStash() {
 		v.stashDialog = stashDialog{open: true}
+		v.invalidate()
+	}
+}
+
+// openStashStaged opens the dialog saving only staged changes to a new stash.
+func (v *View) openStashStaged() {
+	if v.canSync() && len(areaFiles(v.current, AreaStaged)) > 0 {
+		v.stashDialog = stashDialog{open: true, staged: true}
 		v.invalidate()
 	}
 }
@@ -48,6 +57,9 @@ func (v *View) stashDialogView(cx *core.Scope) core.Node {
 		if d.partial {
 			return v.canSync() && len(d.files) > 0
 		}
+		if d.staged {
+			return v.canSync() && len(areaFiles(v.current, AreaStaged)) > 0
+		}
 		return v.canStash()
 	}
 	return v.dialogNode(cx, dialogSpec{open: &d.open, width: 440, testID: "stash-dialog",
@@ -55,11 +67,17 @@ func (v *View) stashDialogView(cx *core.Scope) core.Node {
 			if d.partial {
 				return v.textf("stash_files_title", map[string]any{"Count": len(d.files)})
 			}
+			if d.staged {
+				return v.text("stash_staged_title")
+			}
 			return v.text("stash_title")
 		},
 		description: func() string {
 			if d.partial {
 				return v.text("stash_files_description")
+			}
+			if d.staged {
+				return v.text("stash_staged_description")
 			}
 			return v.text("stash_description")
 		},
@@ -70,7 +88,7 @@ func (v *View) stashDialogView(cx *core.Scope) core.Node {
 						v.saveStash()
 					}
 				}, "stash-message"))}
-			if !d.partial {
+			if !d.partial && !d.staged {
 				untracked := !v.state.StashTrackedOnly
 				nodes = append(nodes, core.View{Style: core.Style{Gap: 4, Padding: core.Edges{Left: syncLabelWidth + 12}}, Children: []core.Node{
 					v.checkbox(&untracked, v.text("stash_untracked"), func() {
@@ -97,6 +115,12 @@ func (v *View) saveStash() {
 		files := d.files
 		v.syncRepository(opStash, v.text("stash_failed"), func(git Git, path string) error {
 			return git.SaveStashFiles(path, message, files)
+		})
+		return
+	}
+	if d.staged {
+		v.syncRepository(opStash, v.text("stash_failed"), func(git Git, path string) error {
+			return git.SaveStagedStash(path, message)
 		})
 		return
 	}
@@ -272,11 +296,121 @@ func filterStashes(stashes []Stash, query string) []Stash {
 	return kept
 }
 
+// stashClearDialog confirms dropping every stash in the repository.
+type stashClearDialog struct {
+	open bool
+}
+
+// stashBranchDialog asks for a new branch name to create from a stash.
+type stashBranchDialog struct {
+	open  bool
+	stash Stash
+	name  string
+}
+
+func (v *View) openClearStashes() {
+	if v.canSync() && len(v.repo.stashes) > 0 {
+		v.stashClear = stashClearDialog{open: true}
+		v.invalidate()
+	}
+}
+
+func (v *View) openStashBranch(s Stash) {
+	if v.canSync() {
+		v.stashBranch = stashBranchDialog{open: true, stash: s}
+		v.invalidate()
+	}
+}
+
+// popStash applies s and drops it immediately without opening the modal dialog.
+func (v *View) popStash(s Stash) {
+	if !v.canSync() {
+		return
+	}
+	hash := s.Hash
+	v.syncRepository(opApplyStash, v.text("stash_apply_failed"), func(git Git, path string) error {
+		return git.ApplyStash(path, hash, true)
+	})
+}
+
+func (v *View) stashClearDialogView(cx *core.Scope) core.Node {
+	d := &v.stashClear
+	run := func() {
+		d.open = false
+		v.syncRepository(opDropStash, v.text("stash_clear_failed"), func(git Git, path string) error {
+			return git.ClearStashes(path)
+		})
+	}
+	return v.dialogNode(cx, dialogSpec{
+		open:        &d.open,
+		alert:       true,
+		testID:      "stash-clear-dialog",
+		title:       func() string { return v.text("stash_clear_title") },
+		description: func() string { return v.text("stash_clear_message") },
+		actions: func(cx *core.Scope) []core.Node {
+			return []core.Node{v.cancelButton(&d.open), v.confirmButton(v.text("stash_clear_confirm"), v.canSync, run, "confirm")}
+		},
+	})
+}
+
+func (v *View) stashBranchDialogView(cx *core.Scope) core.Node {
+	d := &v.stashBranch
+	problem := func() string {
+		name := strings.TrimSpace(d.name)
+		if name != "" && hasRef(v.repo.refTrees.branches, name) {
+			return v.textf("ref_branch_exists", map[string]any{"Name": name})
+		}
+		return ""
+	}
+	ready := func() bool {
+		return strings.TrimSpace(d.name) != "" && problem() == "" && v.canSync()
+	}
+	run := func() {
+		name, hash := strings.TrimSpace(d.name), d.stash.Hash
+		if name == "" {
+			return
+		}
+		d.open = false
+		v.syncRepository(opBranch, v.text("stash_branch_failed"), func(git Git, path string) error {
+			return git.StashBranch(path, name, hash)
+		})
+	}
+	return v.dialogNode(cx, dialogSpec{
+		open:        &d.open,
+		width:       440,
+		testID:      "stash-branch-dialog",
+		title:       func() string { return v.text("stash_branch_title") },
+		description: func() string { return v.text("stash_branch_description") },
+		body: func(cx *core.Scope) []core.Node {
+			colors := ui.ColorsOf(cx)
+			return []core.Node{
+				formField(cx, syncLabelWidth, v.text("ref_branch_name"), nil,
+					v.textField(&d.name, v.text("ref_branch_name"), "", true, func() {
+						if ready() {
+							run()
+						}
+					}, "stash-branch-name")),
+				core.Text{ContentFunc: func() string { v.watch(); return problem() }, Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Danger)},
+			}
+		},
+		actions: func(cx *core.Scope) []core.Node {
+			return []core.Node{v.cancelButton(&d.open), v.confirmButton(v.text("ref_branch_confirm"), ready, run, "confirm")}
+		},
+		confirm: func() {
+			if ready() {
+				run()
+			}
+		},
+	})
+}
+
 // stashRows lists stashes by message; choosing one shows its files, its menu
-// applies, renames or deletes it, and a double click offers to apply it.
+// pops, applies, creates a branch from, renames, saves as patch, copies or
+// deletes it, and a double click offers to apply it.
 func (v *View) stashRows(cx *core.Scope, stashes []Stash) []core.Node {
 	var rows []core.Node
-	for _, s := range stashes {
+	for _, item := range stashes {
+		s := item
 		rows = append(rows, v.treeItem(cx, s.Message, s.Name+"  "+s.Date.Local().Format("2006-01-02 15:04"), 0,
 			func() bool { return v.section == sectionStash && v.stash == s.Hash }, nil,
 			func() { v.showStash(s.Hash) },
@@ -285,10 +419,13 @@ func (v *View) stashRows(cx *core.Scope, stashes []Stash) []core.Node {
 				g := &menuGroups{}
 				can := v.canSync()
 				g.item(v.text("stash_apply_menu"), !can, func() { v.openApplyStash(s) })
+				g.item(v.text("stash_pop_menu"), !can, func() { v.popStash(s) })
+				g.item(v.text("stash_create_branch"), !can, func() { v.openStashBranch(s) })
+				g.group()
 				g.item(v.text("stash_rename"), !can, func() { v.openRenameStash(s) })
 				g.item(v.text("ref_save_patch"), !can, func() { v.saveStashPatch(s) })
 				g.group()
-				g.item(v.text("delete_ref"), !can, func() { v.openDeleteStash(s) })
+				g.item(v.text("stash_delete_menu"), !can, func() { v.openDeleteStash(s) })
 				v.customCommandItems(g, []string{"stash"}, CustomCommandContext{
 					WorktreePath: v.path,
 					Branch:       v.tracking.Branch,

@@ -387,9 +387,28 @@ func (v *View) fileTree(cx *core.Scope, p *filePane, empty string) core.Node {
 				title.Style.FlexGrow = 1
 				count := core.Text{ContentFunc: func() string { v.track(); return strconv.Itoa(len(p.changes.Files)) }, MaxLines: 1,
 					Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)}
-				header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
-					Padding: core.Edges{Top: 6, Right: 10, Bottom: 4, Left: 14}, FlexShrink: core.NoShrink},
-					Children: []core.Node{title, count, v.fileListModeButton()}}
+				header := core.View{
+					TestID: "files-header",
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
+						Padding: core.Edges{Top: 6, Right: 10, Bottom: 4, Left: 14}, FlexShrink: core.NoShrink},
+					OnContextMenu: v.menuOn(cx, func() []core.MenuItem {
+						g := &menuGroups{}
+						g.check(v.text("view_as_flat_list"), v.state.FileListFlat, false, v.toggleFileListFlat)
+						if !v.state.FileListFlat {
+							g.item(v.text("expand_all"), false, func() { v.setFilePaneExpanded(p, AreaAll, true) })
+							g.item(v.text("collapse_all"), false, func() { v.setFilePaneExpanded(p, AreaAll, false) })
+						}
+						if p == v.history.changes && v.history.selected != "" {
+							if idx := commitIndex(v.repo.commits, v.history.selected); idx >= 0 {
+								c := v.repo.commits[idx]
+								g.group()
+								g.item(v.text("save_commit_patch"), !v.canSync(), func() { v.saveCommitPatch(c) })
+							}
+						}
+						return g.items
+					}),
+					Children: []core.Node{title, count, v.fileListModeButton()},
+				}
 				node = core.View{Style: ui.FillRest, Children: []core.Node{header, list}}
 				return
 			}
@@ -631,23 +650,113 @@ func (v *View) diffView(cx *core.Scope, p *filePane) core.Node {
 		v.track()
 		return diffOpts{wrap: v.state.DiffWrap, context: v.state.DiffContextLines}
 	})
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		o := opts.Get()
-		cur := view
-		cur.SoftWrap = o.wrap
-		if o.context < 0 {
-			cur.ExpandAll = true
-			cur.ContextLines = 0
-		} else {
-			cur.ExpandAll = false
-			if o.context == 0 {
-				cur.ContextLines = 3
+	return core.View{
+		TestID:        "diff-pane",
+		Style:         ui.FillRest,
+		OnContextMenu: v.menuOn(cx, func() []core.MenuItem { return v.diffPaneMenu(cx, p) }),
+		Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+			o := opts.Get()
+			cur := view
+			cur.SoftWrap = o.wrap
+			if o.context < 0 {
+				cur.ExpandAll = true
+				cur.ContextLines = 0
 			} else {
-				cur.ContextLines = o.context
+				cur.ExpandAll = false
+				if o.context == 0 {
+					cur.ContextLines = 3
+				} else {
+					cur.ContextLines = o.context
+				}
 			}
+			return cur
+		})},
+	}
+}
+
+// diffPaneMenu builds the context menu for the Diff view, Text view, and File
+// Header: file actions, diff view options, and Copy submenu.
+func (v *View) diffPaneMenu(cx *core.Scope, p *filePane) []core.MenuItem {
+	if p == nil || p.file.Path == "" {
+		return nil
+	}
+	f := p.file
+	files := []FileChange{f}
+	g := &menuGroups{}
+	if p == v.current && f.Area != AreaAll {
+		can := v.canStage()
+		if f.Area == AreaStaged {
+			g.shortcut(v.text("unstage_change"), "mod+shift+s", !can, func() { v.stageFiles(f.Area, files) })
+		} else {
+			g.shortcut(v.text("stage_change"), "mod+s", !can, func() { v.stageFiles(f.Area, files) })
+			discardLabel := v.text("discard_changes")
+			if allUntracked(files) {
+				discardLabel = v.textf("delete_untracked", map[string]any{"Count": 1})
+			}
+			g.shortcut(discardLabel, "mod+shift+d", !can, func() { v.askDiscard(files) })
 		}
-		return cur
-	})
+		g.group()
+	}
+	v.fileOpenActions(g, p, files, "", false, !p.browse)
+	g.group()
+	v.fileHistoryActions(g, p, files, "", false)
+	if p.compared || p.text != nil {
+		g.group()
+		if p.compared {
+			g.check(v.text("diff_inline"), !v.state.DiffSideBySide, false, func() {
+				if v.state.DiffSideBySide {
+					v.state.DiffSideBySide = false
+					v.saveState()
+					v.invalidate()
+				}
+			})
+			g.check(v.text("diff_split"), v.state.DiffSideBySide, false, func() {
+				if !v.state.DiffSideBySide {
+					v.state.DiffSideBySide = true
+					v.saveState()
+					v.invalidate()
+				}
+			})
+			g.check(v.text("diff_ignore_whitespace"), v.state.DiffIgnoreWhitespace, false, func() {
+				v.state.DiffIgnoreWhitespace = !v.state.DiffIgnoreWhitespace
+				v.saveState()
+				v.invalidate()
+			})
+		}
+		g.check(v.text("wrap_lines"), v.state.DiffWrap, false, func() {
+			v.state.DiffWrap = !v.state.DiffWrap
+			v.saveState()
+			v.invalidate()
+		})
+		if p.compared {
+			cur := v.state.DiffContextLines
+			if cur == 0 {
+				cur = 3
+			}
+			var ctxItems []core.MenuItem
+			for _, opt := range []struct {
+				lines int
+				label string
+			}{
+				{3, v.text("diff_context_3")},
+				{6, v.text("diff_context_6")},
+				{12, v.text("diff_context_12")},
+				{-1, v.text("diff_context_full")},
+			} {
+				lines := opt.lines
+				ctxItems = append(ctxItems, core.MenuItem{
+					Label:     opt.label,
+					Checkable: true,
+					Checked:   cur == lines,
+					OnSelect:  func() { v.setDiffContext(lines) },
+				})
+			}
+			g.submenu(v.text("diff_context"), false, ctxItems)
+		}
+	}
+	g.group()
+	v.flatCopyFileActions(cx, g, p, files, "")
+	return g.items
 }
 
 // textView shows a browsed file's contents, or a conflicted file's with
@@ -661,7 +770,12 @@ func (v *View) textView(cx *core.Scope, p *filePane) core.Node {
 	view := uidiff.View{OldValue: func() string { return text }, NewValue: func() string { return text }, ExpandAll: true, Unified: true,
 		Selectable: true, SoftWrap: v.state.DiffWrap, Language: p.file.Path, TestID: "file-text", Style: ui.FillRest}
 	if p.file.Status != 'U' {
-		return view
+		return core.View{
+			TestID:        "file-text-pane",
+			Style:         ui.FillRest,
+			OnContextMenu: v.menuOn(cx, func() []core.MenuItem { return v.diffPaneMenu(cx, p) }),
+			Children:      []core.Node{view},
+		}
 	}
 	hintLabel := line(v.text("conflict_hint"), 12, ui.Regular, colors.Muted)
 	hintLabel.Style.FlexGrow = 1
@@ -683,7 +797,12 @@ func (v *View) textView(cx *core.Scope, p *filePane) core.Node {
 	hint := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Padding: core.Symmetric(4, 8), FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.08)} },
 		Children:  hintChildren}
-	return core.View{Style: ui.FillRest, Children: []core.Node{hint, view}}
+	return core.View{
+		TestID:        "file-text-pane",
+		Style:         ui.FillRest,
+		OnContextMenu: v.menuOn(cx, func() []core.MenuItem { return v.diffPaneMenu(cx, p) }),
+		Children:      []core.Node{hint, view},
+	}
 }
 
 // diffContextLabel returns the short label for the active context line setting.
@@ -823,6 +942,8 @@ func (v *View) fileHeader(cx *core.Scope, p *filePane) core.Node {
 		}, "wrap-lines")
 	}}
 	bar := row(6, name, diffControls, imageControls, wrap)
+	bar.TestID = "file-header"
+	bar.OnContextMenu = v.menuOn(cx, func() []core.MenuItem { return v.diffPaneMenu(cx, p) })
 	bar.Style.Height, bar.Style.FlexShrink, bar.Style.Padding = core.Pt(36), core.NoShrink, core.Edges{Left: 12, Right: 8}
 	return core.Group{bar, hairline(cx)}
 }

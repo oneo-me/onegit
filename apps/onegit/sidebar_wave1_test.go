@@ -166,7 +166,7 @@ func TestProjectEmojiIcon(t *testing.T) {
 	app := show(t, s, s.worktreeSidebar)
 
 	app.RightClick("id:project:" + repo.Path)
-	app.ChoosePopup("Choose Emoji…")
+	app.ChoosePopup("Icon", "Choose Emoji…")
 	app.WaitFor("id:emoji-picker", time.Second)
 
 	// Search for rocket emoji and select via Enter.
@@ -187,9 +187,9 @@ func TestProjectEmojiIcon(t *testing.T) {
 		t.Fatalf("emoji not persisted: %+v", node)
 	}
 
-	// Reset Icon appears and clears emoji.
+	// Reset Icon is enabled and clears emoji.
 	app.RightClick("id:project:" + repo.Path)
-	app.ChoosePopup("Reset Icon")
+	app.ChoosePopup("Icon", "Reset Icon")
 	if repo.Emoji != "" || app.Exists("id:project-emoji:"+repo.Path) {
 		t.Fatalf("emoji was not reset: %q", repo.Emoji)
 	}

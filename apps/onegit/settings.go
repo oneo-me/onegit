@@ -115,9 +115,14 @@ type settings struct {
 	projectIcons      map[string][]byte
 	projectTracking   map[string]repoTracking
 	trackingVersion   uint64
+	trackingRootCtx   context.Context
 	trackingCancel    context.CancelFunc
 	trackingActive    int
 	trackingRev       *core.Signal[int]
+	fetchVersion      uint64
+	fetchRootCtx      context.Context
+	fetchCancel       context.CancelFunc
+	fetchActive       int
 	groupDialog       groupDialog
 	emojiDialog       emojiDialog
 	cloneDialog       cloneDialog
@@ -351,7 +356,7 @@ func (s *settings) save(next preferences) bool {
 // settingsDialog shows the settings while they are open.
 func (s *settings) settingsDialog(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
-	return ui.SettingsDialog{Label: s.text("设置"), TestID: "settings-dialog", Inset: shellInset,
+	return ui.SettingsDialog{Label: s.text("设置"), TestID: "settings-dialog", Inset: ui.HeaderHeight,
 		Open:         func() bool { s.track(); return s.open },
 		OnOpenChange: func(open bool, _ reason) { s.open = open; s.invalidate() },
 		Content: func(narrow func() bool) core.Node {

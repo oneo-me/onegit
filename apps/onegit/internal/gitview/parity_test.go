@@ -286,7 +286,7 @@ func TestTreeFlatToggleGitignoreStopTrackingAndApplyPatch(t *testing.T) {
 	}
 
 	// Ignore debug.log via file context menu -> Ignore -> Ignore all '*.log' files.
-	app.RightClick("text:debug.log")
+	app.RightClick(fileRow(AreaUnstaged, "debug.log"))
 	app.ChoosePopup("Ignore", "Ignore all '*.log' files")
 	wait(func() bool { return v.syncingOp() == "" && v.current.loaded && !v.current.loading })
 	gi, err := os.ReadFile(filepath.Join(repo, ".gitignore"))
@@ -298,7 +298,7 @@ func TestTreeFlatToggleGitignoreStopTrackingAndApplyPatch(t *testing.T) {
 	}
 
 	// Stop tracking sub/tracked.txt via context menu -> Stop Tracking….
-	app.RightClick("text:sub/tracked.txt")
+	app.RightClick(fileRow(AreaUnstaged, "sub/tracked.txt"))
 	app.ChoosePopup("Stop Tracking…")
 	app.WaitFor("id:stop-tracking-dialog", time.Second)
 	app.Press("id:confirm")

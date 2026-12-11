@@ -63,11 +63,13 @@ func (s *settings) gitView() *gitview.View {
 			s.state.GitView = &state
 			s.saveSidebarState()
 		},
-		DialogInset: shellInset,
+		DialogInset: ui.HeaderHeight,
 		// Files open in their default application or show in the file
 		// manager.
-		OpenFile:   s.openFile,
-		RevealFile: s.revealFile,
+		OpenFile:       s.openFile,
+		RevealFile:     s.revealFile,
+		OpenInEditor:   s.openInEditor,
+		OpenInTerminal: s.openInTerminal,
 		// External diff/merge tools, submodule opening, web URLs and custom
 		// command context submenus.
 		OpenExternalDiff:  s.openExternalDiff,
@@ -90,9 +92,6 @@ func (s *settings) gitView() *gitview.View {
 	})
 	return s.repo.view
 }
-
-// shellInset keeps dialogs below the window's title bar.
-const shellInset = 52
 
 // openFile opens a file in its default application, or a folder in the
 // file manager, waiting off the engine for the answer.
@@ -180,9 +179,13 @@ func (s *settings) repositoryMessage(cx *core.Scope, message string) core.Node {
 		Children: []core.Node{core.Text{Content: message, Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Muted)}}}
 }
 
+// titleCompactWidth is the usable header width below which the centered Git
+// sync pill switches to compact icon-only mode.
+const titleCompactWidth core.Points = 620
+
 // repositoryTitle fills the window's title bar, instead of adding a toolbar
-// strip: the project's name, the view's toolbar centered between the sides,
-// and the launchers.
+// strip: the project's name on the left, the centered Git sync pill in the
+// middle, and quiet launchers + repository utilities on the right.
 func (s *settings) repositoryTitle(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
 	shown := core.NewMemo(cx, func() string {
@@ -192,7 +195,15 @@ func (s *settings) repositoryTitle(cx *core.Scope) core.Node {
 		}
 		return ""
 	})
-	toolbar := s.gitView().Toolbar(32)
+	compact := core.NewSignal(cx, false)
+	onHeaderLayout := func(b core.Bounds) {
+		next := b.Size.Width > 0 && b.Size.Width < titleCompactWidth
+		if next != core.Untracked(cx, compact.Get) {
+			compact.Set(next)
+		}
+	}
+	toolbar := s.gitView().ToolbarCompact(cx, compact.Get)
+	utilities := s.gitView().ToolbarUtilities(cx)
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		path := shown.Get()
 		if path == "" {
@@ -201,14 +212,59 @@ func (s *settings) repositoryTitle(cx *core.Scope) core.Node {
 		var node core.Node
 		cx.Untrack(func() {
 			name := line(projectName(path), 13, ui.Bold, colors.Text)
-			// Equal sides keep the toolbar centered; the launchers' side
-			// never shrinks below them, and the name gives way first.
-			side := func(justify core.Justify, children ...core.Node) core.Node {
-				return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: justify, Gap: 6,
-					FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)}, Children: children}
+			nameTip := ui.Tooltip{
+				TestID:    "project-title-tooltip",
+				Placement: core.PlaceBottom,
+				Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Overflow: core.Hidden},
+				TextFunc: func() string {
+					s.track()
+					wt := s.overview.SelectedPath
+					if wt == "" {
+						wt = path
+					}
+					if idx := s.overview.selectedIndex; idx >= 0 && idx < len(s.overview.Worktrees) {
+						if branch := s.overview.Worktrees[idx].Branch; branch != "" {
+							return wt + " (" + branch + ")"
+						}
+					}
+					return wt
+				},
+				Trigger: name,
 			}
-			node = core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
-				Children: []core.Node{side(core.JustifyStart, name), toolbar, side(core.JustifyEnd, s.launcherButtons(cx))}}
+			// Left shrinks and truncates first; Right keeps its content's
+			// automatic minimum width so controls never shrink or clip, while
+			// growing equally with Left when room allows true centering.
+			left := core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyStart,
+					FlexGrow:       1,
+					FlexShrink:     core.Shrink(1),
+					FlexBasis:      core.Pt(0),
+					MinWidth:       core.Pt(48),
+					Overflow:       core.Hidden,
+				},
+				Children: []core.Node{nameTip},
+			}
+			right := core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyEnd,
+					FlexGrow:       1,
+					FlexShrink:     core.NoShrink,
+					FlexBasis:      core.Pt(0),
+					MinWidth:       core.AutoMinimum,
+				},
+				Children: []core.Node{s.launcherButtons(cx), utilities},
+			}
+			node = core.View{
+				TestID:   "repository-title",
+				OnLayout: onHeaderLayout,
+				Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
+				Children: []core.Node{left, toolbar, right},
+			}
 		})
 		return node
 	})
@@ -324,6 +380,7 @@ func (s *settings) close() {
 	s.saveSidebarState()
 	s.cancelWorktrees()
 	s.cancelTracking()
+	s.cancelFetches()
 	s.cancelCustomCommandOutput()
 	if s.cloneDialog.cancel != nil {
 		s.cloneDialog.cancel()

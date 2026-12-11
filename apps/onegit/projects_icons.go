@@ -167,7 +167,7 @@ func (s *settings) emojiDialogView(cx *core.Scope) core.Node {
 	return ui.Dialog{
 		TestID:       "emoji-dialog",
 		Bare:         true,
-		Inset:        shellInset,
+		Inset:        ui.HeaderHeight,
 		Label:        s.text("选择 Emoji"),
 		Open:         func() bool { s.track(); return d.open },
 		OnOpenChange: func(open bool, _ reason) { d.open = open; s.invalidate() },

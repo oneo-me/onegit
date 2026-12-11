@@ -368,6 +368,38 @@ func (v *View) historyView(cx *core.Scope) core.Node {
 			v.invalidate()
 		}
 	})
+	cx.OnKeyWith("mod+c", core.KeyOptions{When: core.KeyNotEditing}, func() {
+		i := commitIndex(v.repo.commits, h.selected)
+		if i < 0 {
+			return
+		}
+		c := v.repo.commits[i]
+		if chosen := v.chosenCommits(c); len(chosen) >= 2 {
+			out := make([]string, len(chosen))
+			for idx, item := range chosen {
+				out[idx] = item.Hash
+			}
+			cx.SetClipboard(strings.Join(out, "\n"))
+			return
+		}
+		cx.SetClipboard(c.Hash)
+	})
+	cx.OnKeyWith("mod+shift+c", core.KeyOptions{When: core.KeyNotEditing}, func() {
+		i := commitIndex(v.repo.commits, h.selected)
+		if i < 0 {
+			return
+		}
+		c := v.repo.commits[i]
+		if chosen := v.chosenCommits(c); len(chosen) >= 2 {
+			out := make([]string, len(chosen))
+			for idx, item := range chosen {
+				out[idx] = commitFullInfo(item)
+			}
+			cx.SetClipboard(strings.Join(out, "\n---\n"))
+			return
+		}
+		cx.SetClipboard(commitFullInfo(c))
+	})
 	state := core.NewMemo(cx, func() string {
 		v.track()
 		switch {
@@ -599,6 +631,10 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pt(commitgraph.RowHeight)},
 		OnContextMenu: func(e core.ContextMenuEvent) {
 			if c := core.Untracked(cx, at); c.Hash != "" {
+				if chosen := v.chosenCommits(c); len(chosen) >= 2 {
+					v.popup(cx, e.PagePosition, v.multiCommitMenu(cx, chosen))
+					return
+				}
 				v.popup(cx, e.PagePosition, v.commitMenu(cx, c))
 			}
 		},
@@ -680,8 +716,9 @@ func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column i
 		}
 		label := ui.Text(name, 11, weight, colors.Text)
 		label.MaxLines = 1
-		pills = append(pills, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: core.NoShrink, Gap: 4,
-			Padding: core.Symmetric(0, 6), CornerRadius: 5, BorderWidth: 1},
+		pill := core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: core.NoShrink, Gap: 4,
+				Padding: core.Symmetric(0, 6), CornerRadius: 5, BorderWidth: 1},
 			StyleFunc: func() core.Style {
 				border, background := refColors(column, cx.Dark())
 				if tag {
@@ -689,7 +726,26 @@ func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column i
 				}
 				return core.Style{BorderColor: border, Background: background}
 			},
-			Children: []core.Node{ui.Icon(icon, 11, colors.Text), label}})
+			Children: []core.Node{ui.Icon(icon, 11, colors.Text), label},
+		}
+		// Attach ref context menu directly to each ref pill (branch, remote branch, or tag).
+		if ref != "HEAD" {
+			pillGroup := "branches"
+			if tag {
+				pillGroup = "tags"
+			} else if refRemote(v.repo.github, name) != "" {
+				pillGroup = "remotes"
+			}
+			pillName := name
+			pill.TestID = "commit-ref-pill-" + pillGroup + "/" + pillName
+			pill.OnContextMenu = v.menuOn(cx, func() []core.MenuItem {
+				if n := findRefNode(v.refTreeFor(pillGroup), pillName); n != nil {
+					return v.refMenu(cx, nodeTarget(pillGroup, n), n)
+				}
+				return nil
+			})
+		}
+		pills = append(pills, pill)
 	}
 	return pills
 }
@@ -895,5 +951,23 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 			nodes = append(nodes, field(v.text("commit_issues"), chips...))
 		}
 	}
-	return ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Symmetric(12, 16)}, Children: nodes}
+	return core.View{
+		TestID: "commit-message-pane",
+		Style:  ui.FillRest,
+		OnContextMenu: v.menuOn(cx, func() []core.MenuItem {
+			g := &menuGroups{}
+			g.item(v.text("copy_commit_sha"), false, func() { cx.SetClipboard(commit.Hash) })
+			g.item(v.text("copy_short_sha"), false, func() { cx.SetClipboard(commit.Short) })
+			g.item(v.text("copy_commit_message"), false, func() { cx.SetClipboard(fullMessage(commit)) })
+			g.item(v.text("copy_full_commit_info"), false, func() { cx.SetClipboard(commitFullInfo(commit)) })
+			if _, repo, ok := v.defaultValidHostingRemote(); ok {
+				if u := repo.CommitURL(commit.Hash); u != "" {
+					g.group()
+					g.item(v.viewOnProviderLabel(repo), false, func() { v.openURL(cx, u) })
+				}
+			}
+			return g.items
+		}),
+		Children: []core.Node{ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Symmetric(12, 16)}, Children: nodes}},
+	}
 }

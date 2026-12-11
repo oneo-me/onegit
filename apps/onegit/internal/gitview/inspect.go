@@ -37,6 +37,17 @@ func (g Git) FileHistory(path, file string) ([]Commit, error) {
 	return parseCommits(string(out)), nil
 }
 
+// FolderHistory reads the commits, newest first, that changed any file under
+// dir in the history of the checked out branch.
+func (g Git) FolderHistory(path, dir string) ([]Commit, error) {
+	out, err := g.output(historyTimeout, path, "--no-optional-locks", "log", "--date-order", "-z",
+		"--pretty=format:"+commitFormat, "--", dir)
+	if err != nil {
+		return nil, err
+	}
+	return parseCommits(string(out)), nil
+}
+
 // SearchType is what a commit search matches.
 type SearchType int
 

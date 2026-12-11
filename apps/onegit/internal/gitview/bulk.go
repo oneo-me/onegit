@@ -45,6 +45,12 @@ type bulkDialog struct {
 // branches leaves out the branches worktrees have checked out and reads the
 // unmerged ones in the background.
 func (v *View) openBulk(kind bulkKind) {
+	v.openBulkPreselected(kind, nil)
+}
+
+// openBulkPreselected opens the bulk dialog with any refs in preselected
+// checked initially.
+func (v *View) openBulkPreselected(kind bulkKind, preselected map[string]bool) {
 	if !v.canSync() {
 		return
 	}
@@ -56,11 +62,11 @@ func (v *View) openBulk(kind bulkKind) {
 			if kind == bulkDeleteBranches && v.checkedOut(n.path) {
 				continue
 			}
-			d.refs = append(d.refs, bulkRef{Name: n.path})
+			d.refs = append(d.refs, bulkRef{Name: n.path, On: preselected[n.path]})
 		}
 	case bulkDeleteTags, bulkPushTags:
 		for _, n := range refLeaves(v.repo.refTrees.tags) {
-			d.refs = append(d.refs, bulkRef{Name: n.path})
+			d.refs = append(d.refs, bulkRef{Name: n.path, On: preselected[n.path]})
 		}
 	}
 	d.remote = v.defaultRemote()

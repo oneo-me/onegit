@@ -13,10 +13,10 @@ type refTrees struct {
 	branches, remotes, tags []*refNode
 }
 
-func newRefTrees(refs Refs, branchSortDate, tagSortDate bool) refTrees {
+func newRefTrees(refs Refs, branchSortDate, remoteBranchSortDate, tagSortDate bool) refTrees {
 	return refTrees{
 		branches: newRefTree(refs.Branches, branchSortDate),
-		remotes:  newRefTree(refs.Remotes, branchSortDate),
+		remotes:  newRefTree(refs.Remotes, remoteBranchSortDate),
 		tags:     newRefTree(refs.Tags, tagSortDate),
 	}
 }

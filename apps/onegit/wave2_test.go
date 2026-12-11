@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/ui"
 	"github.com/oneo-me/onegit/apps/onegit/internal/customcmd"
 	"github.com/oneo-me/onegit/apps/onegit/internal/exttools"
 	"github.com/oneo-me/onegit/apps/onegit/internal/gitview"
@@ -288,15 +289,21 @@ func TestCustomCommandExecutionPromptOutputAndTitleBarMenu(t *testing.T) {
 
 	app := show(t, s, func(cx *core.Scope) core.Node {
 		return core.View{
-			Style:    core.Style{Direction: core.Row, Width: core.Pt(900), Height: core.Pt(52), Padding: core.Symmetric(0, 8), AlignItems: core.AlignCenter},
+			Style:    core.Style{Direction: core.Row, Width: core.Pt(900), Height: core.Pt(ui.HeaderHeight), Padding: core.Symmetric(0, 8), AlignItems: core.AlignCenter},
 			Children: []core.Node{s.repositoryTitle(cx)},
 		}
 	})
+	s.gitView().SetPath(repo)
+	waitFor(t, app, func() bool { return !s.repositoryLoading() })
 
-	// 1. Launch command with Input Prompt from the title bar Custom Commands menu.
-	app.WaitFor("id:customcmd-menu", time.Second)
-	app.Press("id:customcmd-menu")
-	app.Press("id:title-customcmd-greet-user")
+	// 1. Launch command with Input Prompt from the unified Repository Actions
+	// menu (toolbar-tools); the old duplicate customcmd-menu is gone.
+	if app.Exists("id:customcmd-menu") {
+		t.Fatal("duplicate customcmd-menu button should be removed")
+	}
+	app.WaitFor("id:toolbar-tools", time.Second)
+	app.Press("id:toolbar-tools")
+	app.ChoosePopup("Custom Commands", "Greet User")
 	app.WaitFor("id:customcmd-prompt-dialog", time.Second)
 	app.Clear("id:customcmd-input-msg")
 	app.Type("id:customcmd-input-msg", "Onegit")

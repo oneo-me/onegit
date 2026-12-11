@@ -115,98 +115,168 @@ func (v *View) checkedOutName() string {
 	return "HEAD"
 }
 
-// refMenu is the menu of a ref: checking it out, here or in a new
-// worktree, moving a local branch to its upstream or pushing it, pulling a
-// remote branch or the checked out branch's upstream, merging it or
-// rebasing onto it, pushing a tag, branching or tagging from it, a local
-// branch's upstream and name, deleting a ref and copying its name. Items
-// that cannot apply to the target are left out; writes are disabled while
-// one runs.
+// refMenu is the context menu of a local branch, remote branch or tag, kept
+// concise and aligned with Fork.
 func (v *View) refMenu(cx *core.Scope, t refTarget, n *refNode) []core.MenuItem {
 	can := v.canSync()
 	args := map[string]any{"Name": t.name, "Current": v.checkedOutName()}
-	local := t.group == "branches"
 	g := &menuGroups{}
-	checkout, label := v.checkoutTarget(t), v.text("ref_checkout")
-	if t.group == "tags" {
-		label = v.text("ref_checkout_tags")
-	}
-	if checkout.name != t.name {
-		label = v.textf("ref_checkout_branch", map[string]any{"Name": checkout.name})
-	}
-	// A branch another worktree has checked out opens that worktree
-	// instead of checking it out again.
-	if other := v.otherCheckout(checkout); other != "" && v.opts.OpenWorktree != nil {
-		g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": filepath.Base(other)}), false, func() { v.opts.OpenWorktree(other) })
-	} else {
-		if v.canCheckout(checkout) {
-			g.item(label, !can, func() { v.openRefAction(opCheckout, checkout) })
+	checkout := v.checkoutTarget(t)
+
+	switch t.group {
+	case "branches":
+		own := t.name == v.tracking.Branch
+		// 1. Checkout / Open Worktree / Checkout as Worktree.
+		if other := v.otherCheckout(checkout); other != "" && v.opts.OpenWorktree != nil {
+			g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": filepath.Base(other)}), false, func() { v.opts.OpenWorktree(other) })
+		} else {
+			if v.canCheckout(checkout) {
+				g.item(v.text("ref_checkout"), !can, func() { v.openRefAction(opCheckout, checkout) })
+			}
+			if !v.checkedOut(checkout.name) {
+				g.item(v.text("ref_worktree"), !can, func() { v.openRefAction(OpWorktree, t) })
+			}
 		}
-		if !v.checkedOut(checkout.name) {
-			g.item(v.text("ref_worktree"), !can, func() { v.openRefAction(OpWorktree, t) })
+		// 2. Sync (Fast-Forward when behind, Pull, Push).
+		g.group()
+		if n != nil {
+			v.remoteItems(g, n)
 		}
-	}
-	g.group()
-	if local && n != nil {
-		v.remoteItems(g, n)
-	}
-	if t.group == "remotes" && v.tracking.Branch != "" {
-		g.item(v.textf("ref_pull", args), !v.canPull(), func() { v.openPull(t.name) })
-	}
-	if t.group == "tags" {
-		v.tagPushItems(g, t.name)
-	}
-	g.group()
-	// Integrating the checked out branch with itself does nothing, and a
-	// ref at the checked out commit has nothing to replay.
-	own := local && t.name == v.tracking.Branch
-	// A local branch may still be merged or rebased at the same commit,
-	// as Fork offers; a tag or remote branch at HEAD has nothing to do.
-	same := t.hash == v.repo.head && !local
-	if !own {
+		// 3. Integrate (Merge, Rebase, Interactive Rebase).
+		if !own {
+			g.group()
+			g.item(v.textf("ref_merge", args), !can, func() { v.openRefAction(opMerge, t) })
+			if v.tracking.Branch != "" {
+				g.item(v.textf("ref_rebase", args), !can, func() { v.openRebase(t) })
+				if t.hash != "" && t.hash != v.repo.head {
+					g.item(v.textf("ref_rebase_interactive", args), !can, func() { v.openInteractiveRebase(t.hash) })
+				}
+			}
+		}
+		// 4. Create refs.
+		g.group()
+		g.item(v.text("ref_new_branch"), !can, func() { v.openRefAction(opBranch, t) })
+		g.item(v.text("ref_new_tag"), !can, func() { v.openRefAction(opTag, t) })
+		// 5. Manage ref.
+		if n != nil {
+			g.group()
+			v.trackingMenu(g, n)
+			g.item(v.text("ref_rename"), !can, func() { v.openRefAction(opRename, t) })
+			v.refPinFilterDeleteItems(g, t, n, args, can)
+		}
+		// 6. Flat copy.
+		g.group()
+		g.item(v.text("ref_copy_branches"), false, func() { cx.SetClipboard(t.name) })
+		v.customCommandItems(g, []string{"branch", "ref"}, CustomCommandContext{
+			WorktreePath: v.path,
+			Branch:       v.tracking.Branch,
+			SHA:          t.hash,
+			ShortSHA:     t.hash[:min(len(t.hash), 7)],
+			RefName:      t.name,
+		})
+
+	case "remotes":
+		label := v.text("ref_checkout")
+		if checkout.name != t.name {
+			label = v.textf("ref_checkout_branch", map[string]any{"Name": checkout.name})
+		}
+		// 1. Checkout / Open Worktree / Checkout as Worktree.
+		if other := v.otherCheckout(checkout); other != "" && v.opts.OpenWorktree != nil {
+			g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": filepath.Base(other)}), false, func() { v.opts.OpenWorktree(other) })
+		} else {
+			if v.canCheckout(checkout) {
+				g.item(label, !can, func() { v.openRefAction(opCheckout, checkout) })
+			}
+			if checkout.group != "branches" || !v.checkedOut(checkout.name) {
+				g.item(v.text("ref_worktree"), !can, func() { v.openRefAction(OpWorktree, t) })
+			}
+		}
+		// 2. Pull / Merge / Rebase.
+		g.group()
+		same := t.hash == v.repo.head
+		if v.tracking.Branch != "" {
+			g.item(v.textf("ref_pull", args), !v.canPull(), func() { v.openPull(t.name) })
+		}
 		g.item(v.textf("ref_merge", args), !can || same, func() { v.openRefAction(opMerge, t) })
 		if v.tracking.Branch != "" {
 			g.item(v.textf("ref_rebase", args), !can || same, func() { v.openRebase(t) })
-			g.item(v.textf("ref_rebase_interactive", args), !can || same, func() { v.openInteractiveRebase(t.hash) })
 		}
+		// 3. Create refs.
+		g.group()
+		g.item(v.text("ref_new_branch"), !can, func() { v.openRefAction(opBranch, t) })
+		g.item(v.text("ref_new_tag"), !can, func() { v.openRefAction(opTag, t) })
+		// 4. Fetch / Pin / Filter / Delete.
+		g.group()
+		remoteName := refRemote(v.repo.github, t.name)
+		if remoteName != "" {
+			branch := t.name[len(remoteName)+1:]
+			g.item(v.textf("ref_fetch_branch", args), !can, func() {
+				v.run(opFetch, v.text("fetch_failed"), func(git Git, path string) error {
+					return git.FetchBranch(path, remoteName, branch)
+				})
+			})
+		}
+		if n != nil {
+			v.refPinFilterDeleteItems(g, t, n, args, can)
+		}
+		// 5. Flat copy.
+		g.group()
+		g.item(v.text("ref_copy_remotes"), false, func() { cx.SetClipboard(t.name) })
+		v.customCommandItems(g, []string{"branch", "ref"}, CustomCommandContext{
+			WorktreePath: v.path,
+			Branch:       v.tracking.Branch,
+			SHA:          t.hash,
+			ShortSHA:     t.hash[:min(len(t.hash), 7)],
+			RefName:      t.name,
+			RemoteName:   remoteName,
+		})
+
+	case "tags":
+		// 1. Checkout tag.
+		if v.canCheckout(checkout) {
+			g.item(v.text("ref_checkout_tags"), !can, func() { v.openRefAction(opCheckout, checkout) })
+		}
+		// 2. Push / Delete.
+		g.group()
+		v.tagPushItems(g, t.name)
+		if n != nil {
+			if d, ok := v.newRefDeletion(t.group, n); ok {
+				g.item(v.textf("delete_ref_named", args), !can, func() { v.openRefDeletion(d) })
+			}
+			// 3. Pin / Filter.
+			g.group()
+			pin := v.text("ref_pin")
+			if v.isPinned(t.group, t.name) {
+				pin = v.text("ref_unpin")
+			}
+			g.item(pin, false, func() { v.togglePinned(t.group, t.name) })
+			g.check(v.text("ref_filter_commits"), v.isRefFiltered(t.group, t.name), false, func() { v.toggleRefFilter(t.group, t.name) })
+		}
+		// 4. Flat copy.
+		g.group()
+		g.item(v.text("ref_copy_tags"), false, func() { cx.SetClipboard(t.name) })
+		v.customCommandItems(g, []string{"tag", "ref"}, CustomCommandContext{
+			WorktreePath: v.path,
+			Branch:       v.tracking.Branch,
+			SHA:          t.hash,
+			ShortSHA:     t.hash[:min(len(t.hash), 7)],
+			RefName:      t.name,
+		})
 	}
-	g.group()
-	g.item(v.text("ref_new_branch"), !can, func() { v.openRefAction(opBranch, t) })
-	g.item(v.text("ref_new_tag"), !can, func() { v.openRefAction(opTag, t) })
-	g.group()
-	if n != nil {
-		if local {
-			v.trackingMenu(g, n)
-			g.item(v.text("ref_rename"), !can, func() { v.openRefAction(opRename, t) })
-		}
-		pin := v.text("ref_pin")
-		if v.isPinned(t.group, t.name) {
-			pin = v.text("ref_unpin")
-		}
-		g.item(pin, false, func() { v.togglePinned(t.group, t.name) })
-		g.check(v.text("ref_filter_commits"), v.isRefFiltered(t.group, t.name), false, func() { v.toggleRefFilter(t.group, t.name) })
-		if d, ok := v.newRefDeletion(t.group, n); ok {
-			g.item(v.text("delete_ref"), !can, func() { v.openRefDeletion(d) })
-		}
-	}
-	g.group()
-	g.item(v.text("ref_copy_"+t.group), false, func() { cx.SetClipboard(t.name) })
-	targets := []string{"branch", "ref"}
-	remoteName := ""
-	if t.group == "tags" {
-		targets = []string{"tag", "ref"}
-	} else if t.group == "remotes" {
-		remoteName = refRemote(v.repo.github, t.name)
-	}
-	v.customCommandItems(g, targets, CustomCommandContext{
-		WorktreePath: v.path,
-		Branch:       v.tracking.Branch,
-		SHA:          t.hash,
-		ShortSHA:     t.hash[:min(len(t.hash), 7)],
-		RefName:      t.name,
-		RemoteName:   remoteName,
-	})
 	return g.items
+}
+
+// refPinFilterDeleteItems appends Pin, Filter Commits, and Delete items for n.
+func (v *View) refPinFilterDeleteItems(g *menuGroups, t refTarget, n *refNode, args map[string]any, can bool) {
+	pin := v.text("ref_pin")
+	if v.isPinned(t.group, t.name) {
+		pin = v.text("ref_unpin")
+	}
+	g.item(pin, false, func() { v.togglePinned(t.group, t.name) })
+	g.check(v.text("ref_filter_commits"), v.isRefFiltered(t.group, t.name), false, func() { v.toggleRefFilter(t.group, t.name) })
+	if d, ok := v.newRefDeletion(t.group, n); ok {
+		g.item(v.textf("delete_ref_named", args), !can, func() { v.openRefDeletion(d) })
+	}
 }
 
 // commitRef is a branch, remote branch or tag pointing at a commit, with
@@ -292,12 +362,65 @@ func (v *View) commitRefsItems(cx *core.Scope, g *menuGroups, commit Commit) {
 	}
 }
 
-// commitMenu is a history row's menu: the menus of the branches, remote
-// branches and tags pointing at it, checking the commit out, merging it
-// into or rebasing the checked out branch to it, branching or tagging from
-// it, resetting the branch or HEAD to it, cherry-picking or reverting it,
-// saving its patch and copying its hash or summary. A detached HEAD has no
-// branch to merge or rebase, but resets.
+// isHeadAncestor reports whether hash is HEAD or an ancestor of HEAD using
+// the in-memory commit graph (zero I/O).
+func (v *View) isHeadAncestor(hash string) bool {
+	if hash == "" || v.repo.head == "" {
+		return false
+	}
+	if hash == v.repo.head {
+		return true
+	}
+	byHash := make(map[string]Commit, len(v.repo.commits))
+	for _, c := range v.repo.commits {
+		byHash[c.Hash] = c
+	}
+	seen := map[string]bool{v.repo.head: true}
+	queue := []string{v.repo.head}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		c, ok := byHash[cur]
+		if !ok {
+			continue
+		}
+		for _, p := range c.Parents {
+			if p == hash {
+				return true
+			}
+			if !seen[p] {
+				seen[p] = true
+				queue = append(queue, p)
+			}
+		}
+	}
+	return false
+}
+
+// commitFullInfo formats full commit info (SHA, author, date, and message).
+func commitFullInfo(c Commit) string {
+	var b strings.Builder
+	b.WriteString(c.Hash)
+	b.WriteByte('\n')
+	if c.Author != "" {
+		b.WriteString(c.Author)
+		if c.AuthorEmail != "" {
+			b.WriteString(" <" + c.AuthorEmail + ">")
+		}
+		b.WriteByte('\n')
+	}
+	if !c.AuthorDate.IsZero() {
+		b.WriteString(c.AuthorDate.Local().Format("2006-01-02 15:04:05 -0700"))
+		b.WriteByte('\n')
+	}
+	b.WriteByte('\n')
+	b.WriteString(fullMessage(c))
+	return b.String()
+}
+
+// commitMenu is a history row's context menu for a single commit, aligned 1-to-1
+// with Fork 2.25.0: strictly contextual (11 top-level items plus leading ref
+// submenus when refs point at the commit).
 func (v *View) commitMenu(cx *core.Scope, commit Commit) []core.MenuItem {
 	t := commitTarget(commit)
 	can := v.canSync()
@@ -305,41 +428,195 @@ func (v *View) commitMenu(cx *core.Scope, commit Commit) []core.MenuItem {
 	args := map[string]any{"Name": commit.Short, "Current": v.checkedOutName()}
 	head := commit.Hash == v.repo.head
 	g := &menuGroups{}
-	// A commit a ref points at leads with that ref's menu, as Fork does, so
-	// its branch, remote branch or tag acts from the history row too.
+	// 1. Leading ref submenu(s) when branches/tags point at this commit.
 	v.commitRefsItems(cx, g, commit)
 	g.group()
-	g.item(v.text("ref_new_branch"), !can, func() { v.openRefAction(opBranch, t) })
-	g.item(v.text("ref_new_tag"), !can, func() { v.openRefAction(opTag, t) })
+	// 2-3. Create refs.
+	g.shortcut(v.text("ref_new_branch"), "mod+shift+b", !can, func() { v.openRefAction(opBranch, t) })
+	g.shortcut(v.text("ref_new_tag"), "mod+shift+g", !can, func() { v.openRefAction(opTag, t) })
 	g.group()
+	// 5. Contextual branching: ancestor of HEAD shows Interactive Rebase submenu;
+	// non-ancestor shows Merge & Rebase. Followed by Reset when checked out.
 	if checkedOut {
-		g.item(v.textf("ref_merge_here", args), !can || head, func() { v.openRefAction(opMerge, t) })
-		g.item(v.textf("ref_rebase_here", args), !can || head, func() { v.openRebase(t) })
-		g.item(v.textf("ref_rebase_interactive_here", args), !can || head, func() { v.openInteractiveRebase(commit.Hash) })
+		if v.isHeadAncestor(commit.Hash) {
+			rebaseBase := rebaseRoot
+			if len(commit.Parents) > 0 {
+				rebaseBase = commit.Parents[0]
+			}
+			canSquash := len(commit.Parents) == 1
+			squashBase := ""
+			if canSquash {
+				parent := commit.Parents[0]
+				if pi := commitIndex(v.repo.commits, parent); pi >= 0 {
+					switch len(v.repo.commits[pi].Parents) {
+					case 0:
+						squashBase = rebaseRoot
+					case 1:
+						squashBase = v.repo.commits[pi].Parents[0]
+					default:
+						canSquash = false
+					}
+				} else {
+					squashBase = parent + "^"
+				}
+			}
+			rewordFn := func() {
+				if head {
+					v.openRewordHead(commit)
+					return
+				}
+				v.openInteractiveRebaseWithActions(rebaseBase, map[string]RebaseAction{commit.Hash: RebaseReword})
+			}
+			irItems := []core.MenuItem{
+				{
+					Label:    v.textf("ref_rebase_interactive_here", args),
+					Disabled: !can,
+					OnSelect: func() { v.openInteractiveRebase(rebaseBase) },
+				},
+				{Separator: true},
+				{Label: v.text("rebase_quick_actions"), Disabled: true},
+				{Label: v.text("reword_commit"), Disabled: !can, OnSelect: rewordFn},
+				{
+					Label:    v.text("edit_commit"),
+					Disabled: !can,
+					OnSelect: func() {
+						v.openInteractiveRebaseWithActions(rebaseBase, map[string]RebaseAction{commit.Hash: RebaseEdit})
+					},
+				},
+				{
+					Label:    v.text("squash_with_parent"),
+					Disabled: !can || !canSquash,
+					OnSelect: func() {
+						v.openInteractiveRebaseWithActions(squashBase, map[string]RebaseAction{commit.Hash: RebaseSquash})
+					},
+				},
+				{
+					Label:    v.text("fixup_with_parent"),
+					Disabled: !can || !canSquash,
+					OnSelect: func() {
+						v.openInteractiveRebaseWithActions(squashBase, map[string]RebaseAction{commit.Hash: RebaseFixup})
+					},
+				},
+				{
+					Label:    v.text("drop_commit"),
+					Disabled: !can,
+					OnSelect: func() {
+						v.openInteractiveRebaseWithActions(rebaseBase, map[string]RebaseAction{commit.Hash: RebaseDrop})
+					},
+				},
+			}
+			g.submenu(v.text("interactive_rebase_menu"), !can, irItems)
+		} else {
+			g.item(v.textf("ref_merge_here", args), !can || head, func() { v.openRefAction(opMerge, t) })
+			g.item(v.textf("ref_rebase_here", args), !can || head, func() { v.openRebase(t) })
+		}
+		g.item(v.textf("ref_reset_here", args), !can || head, func() { v.openReset(t) })
 	}
 	g.group()
-	g.item(v.textf("ref_reset_here", args), !can || head, func() { v.openReset(t) })
-	g.group()
+	// 7-10. Commit actions.
 	g.item(v.text("ref_checkout_commit"), !can || head, func() { v.openRefAction(opCheckout, t) })
-	g.item(v.text("ref_cherry_pick"), !can, func() { v.openCherryPick(commit) })
+	g.item(v.text("ref_cherry_pick"), !can || head, func() { v.openCherryPick(commit) })
 	g.item(v.text("ref_revert"), !can, func() { v.openRevert(commit) })
 	g.item(v.text("ref_save_patch"), !can, func() { v.saveCommitPatch(commit) })
-	v.compareItems(g, commit)
-	v.bisectItems(g, commit)
 	g.group()
-	g.item(v.text("ref_copy_commit"), false, func() { cx.SetClipboard(commit.Hash) })
-	g.item(v.text("ref_copy_info"), false, func() {
-		info := commit.Short + " - " + commit.Subject
-		if commit.Body != "" {
-			info += "\n\n" + commit.Body
-		}
-		cx.SetClipboard(info)
-	})
+	// 12. Compare to local changes.
+	g.item(v.text("compare_worktree"), false, func() { v.openCompare(commit.Hash, "") })
+	// Bisect submenu appears ONLY while a bisect session is active.
+	if v.repo.operation.Kind == OperationBisect || v.repo.bisect.Active {
+		v.bisectItems(g, commit)
+	}
+	g.group()
+	// 14-15. Flat Copy items directly at top level.
+	g.shortcut(v.text("copy_commit_sha"), "mod+c", false, func() { cx.SetClipboard(commit.Hash) })
+	g.shortcut(v.text("ref_copy_info"), "mod+shift+c", false, func() { cx.SetClipboard(commitFullInfo(commit)) })
+	// Custom Commands ONLY when enabled commit-targeted commands exist.
 	v.customCommandItems(g, []string{"commit"}, CustomCommandContext{
 		WorktreePath: v.path,
 		Branch:       v.tracking.Branch,
 		SHA:          commit.Hash,
 		ShortSHA:     commit.Short,
+	})
+	return g.items
+}
+
+// contiguousOnHead reports whether commits (oldest-first) form an unbroken
+// single-parent chain on HEAD with a parent commit below the oldest commit,
+// returning that base parent hash.
+func (v *View) contiguousOnHead(commits []Commit) (base string, ok bool) {
+	if len(commits) < 2 || v.tracking.Branch == "" || !v.isHeadAncestor(commits[len(commits)-1].Hash) {
+		return "", false
+	}
+	if len(commits[0].Parents) != 1 {
+		return "", false
+	}
+	for i := 1; i < len(commits); i++ {
+		if len(commits[i].Parents) != 1 || commits[i].Parents[0] != commits[i-1].Hash {
+			return "", false
+		}
+	}
+	return commits[0].Parents[0], true
+}
+
+// multiCommitMenu is the dedicated context menu when 2 or more commits are
+// selected in the history graph (commits is oldest-first).
+func (v *View) multiCommitMenu(cx *core.Scope, commits []Commit) []core.MenuItem {
+	can := v.canSync()
+	n := len(commits)
+	args := map[string]any{"Count": n}
+	g := &menuGroups{}
+	if n == 2 {
+		g.item(v.text("compare_selected_multi"), false, func() { v.openCompare(commits[0].Hash, commits[1].Hash) })
+		g.group()
+	}
+	g.item(v.textf("cherry_pick_multi", args), !can, func() { v.openMultiCommit(multiOpCherryPick, commits) })
+	g.item(v.textf("revert_multi", args), !can, func() { v.openMultiCommit(multiOpRevert, commits) })
+	if base, ok := v.contiguousOnHead(commits); ok {
+		actions := make(map[string]RebaseAction, len(commits)-1)
+		for _, c := range commits[1:] {
+			actions[c.Hash] = RebaseSquash
+		}
+		g.item(v.textf("squash_multi", args), !can, func() {
+			v.openInteractiveRebaseWithActions(base, actions)
+		})
+	}
+	g.item(v.textf("save_patch_multi", args), !can, func() { v.saveCommitsPatch(commits) })
+	g.group()
+	g.submenu(v.text("copy_menu"), false, []core.MenuItem{
+		{Label: v.text("copy_commit_shas"), OnSelect: func() {
+			out := make([]string, len(commits))
+			for i, c := range commits {
+				out[i] = c.Hash
+			}
+			cx.SetClipboard(strings.Join(out, "\n"))
+		}},
+		{Label: v.text("copy_short_shas"), OnSelect: func() {
+			out := make([]string, len(commits))
+			for i, c := range commits {
+				out[i] = c.Short
+			}
+			cx.SetClipboard(strings.Join(out, "\n"))
+		}},
+		{Label: v.text("copy_commit_messages"), OnSelect: func() {
+			out := make([]string, len(commits))
+			for i, c := range commits {
+				out[i] = fullMessage(c)
+			}
+			cx.SetClipboard(strings.Join(out, "\n\n"))
+		}},
+		{Label: v.text("copy_full_commit_info"), OnSelect: func() {
+			out := make([]string, len(commits))
+			for i, c := range commits {
+				out[i] = commitFullInfo(c)
+			}
+			cx.SetClipboard(strings.Join(out, "\n---\n"))
+		}},
+	})
+	last := commits[len(commits)-1]
+	v.customCommandItems(g, []string{"commit"}, CustomCommandContext{
+		WorktreePath: v.path,
+		Branch:       v.tracking.Branch,
+		SHA:          last.Hash,
+		ShortSHA:     last.Short,
 	})
 	return g.items
 }
@@ -365,27 +642,30 @@ func (v *View) tagPushItems(g *menuGroups, tag string) {
 	}
 }
 
-// remoteItems add a local branch's fast-forward to its upstream, possible
-// when it lacks commits the upstream has and has none the upstream lacks,
-// its pull while it is checked out, and its push to its upstream's remote
-// or the fallback remote.
+// remoteItems add a local branch's fast-forward to its upstream (when behind
+// and not diverged), its pull while it is checked out, and its push to its
+// upstream's remote or the fallback remote.
 func (v *View) remoteItems(g *menuGroups, n *refNode) {
 	can := v.canSync()
 	if up := n.upstream; up.Remote != "" {
 		name := up.Remote + "/" + up.Branch
-		g.item(v.textf("ref_fast_forward", map[string]any{"Upstream": name}), !can || n.behind == 0 || n.ahead > 0, func() {
-			worktree := ""
-			if i := slices.IndexFunc(v.repo.checkouts, func(c Checkout) bool { return c.Branch == n.path }); i >= 0 {
-				worktree = v.repo.checkouts[i].Path
-			}
-			branch, rev := n.path, "refs/remotes/"+name
-			v.run(opFastForward, v.text("ref_fast_forward_failed"), func(git Git, path string) error {
-				return git.FastForward(path, worktree, branch, rev)
+		if n.behind > 0 && n.ahead == 0 {
+			g.item(v.textf("ref_fast_forward", map[string]any{"Upstream": name}), !can, func() {
+				worktree := ""
+				if i := slices.IndexFunc(v.repo.checkouts, func(c Checkout) bool { return c.Branch == n.path }); i >= 0 {
+					worktree = v.repo.checkouts[i].Path
+				}
+				branch, rev := n.path, "refs/remotes/"+name
+				v.run(opFastForward, v.text("ref_fast_forward_failed"), func(git Git, path string) error {
+					return git.FastForward(path, worktree, branch, rev)
+				})
 			})
-		})
+		}
 		if n.path == v.tracking.Branch {
 			g.item(v.textf("ref_pull_upstream", map[string]any{"Upstream": name}), !v.canPull(), func() { v.openPullBranch(up) })
 		}
+	} else if n.path == v.tracking.Branch {
+		g.item(v.text("pull_menu"), !v.canPull(), v.openPullDialog)
 	}
 	remote := n.upstream.Remote
 	if remote == "" {

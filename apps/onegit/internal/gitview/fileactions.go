@@ -1,6 +1,8 @@
 package gitview
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,12 +13,22 @@ import (
 // opRestore is the Git write resetting a file to a commit's version.
 const opRestore = "restore"
 
-// fileActions adds opening and showing the row the menu opened on to g: its
-// file, one at a time, or its directory, which dir names relative to the
-// worktree as a directory row's does. Opening is disabled while several
-// files are chosen.
-func (v *View) fileActions(g *menuGroups, p *filePane, files []FileChange, dir string) {
-	one := len(files) == 1
+// isUntrackedFile reports whether f has no Git history yet (untracked in
+// working tree or an untracked addition inside a stash).
+func (v *View) isUntrackedFile(p *filePane, f FileChange) bool {
+	if f.Status == 'A' && p.changes.To == "" && f.Area == AreaUnstaged {
+		return true
+	}
+	if p == v.stashFiles && f.Status == 'A' && f.Commit != "" {
+		return true
+	}
+	return false
+}
+
+// fileOpenActions adds Open File/Folder, Show in File Manager, optional Save as…,
+// and configured external Editor / Diff / Terminal actions.
+func (v *View) fileOpenActions(g *menuGroups, p *filePane, files []FileChange, dir string, includeSaveAs, includeExternalDiff bool) {
+	one := len(files) == 1 && dir == ""
 	openable := dir != "" || one
 	if v.opts.OpenFile != nil {
 		label := v.text("open_file")
@@ -40,73 +52,142 @@ func (v *View) fileActions(g *menuGroups, p *filePane, files []FileChange, dir s
 			}
 		})
 	}
-	if one && dir == "" {
-		g.item(v.text("file_history"), false, func() { v.openFileHistory(p, files[0]) })
-		blame := files[0].Status != 'D' && (files[0].Status != 'A' || p.changes.To != "")
-		g.item(v.text("blame"), !blame, func() { v.openBlame(p, files[0]) })
+	if includeSaveAs && one {
+		g.item(v.text("save_file_as"), false, func() { v.saveFileChange(p, files[0]) })
+	}
+	if v.opts.OpenInEditor != nil {
+		g.item(v.text("open_in_editor"), !openable, func() {
+			if dir == "" {
+				v.openFileInEditor(p, files[0])
+			} else {
+				go v.opts.OpenInEditor(v.worktreePath(p.changes.Top, dir))
+			}
+		})
+	}
+	if includeExternalDiff && one && v.opts.OpenExternalDiff != nil && files[0].Status != 'U' {
+		g.item(v.text("open_external_diff"), false, func() { v.launchExternalDiff(p, files[0]) })
+	}
+	if dir != "" && v.opts.OpenInTerminal != nil {
+		g.item(v.text("open_in_terminal"), false, func() {
+			go v.opts.OpenInTerminal(v.worktreePath(p.changes.Top, dir))
+		})
 	}
 }
 
-// copyFileActions adds copying the chosen files' paths to g, relative to the
-// worktree's top or absolute.
-func (v *View) copyFileActions(cx *core.Scope, g *menuGroups, p *filePane, files []FileChange) {
-	g.item(v.text("copy_paths"), false, func() {
-		var paths []string
-		for _, f := range files {
-			paths = append(paths, f.Path)
+// fileHistoryActions adds optional Show in Files, File History…, Blame…, or
+// Folder History… for the row the menu opened on.
+func (v *View) fileHistoryActions(g *menuGroups, p *filePane, files []FileChange, dir string, includeShowInFiles bool) {
+	one := len(files) == 1 && dir == ""
+	if one {
+		untracked := v.isUntrackedFile(p, files[0])
+		if includeShowInFiles && files[0].Status != 'D' {
+			g.item(v.text("show_in_files"), false, func() { v.showInFiles(files[0].Path) })
 		}
-		cx.SetClipboard(strings.Join(paths, "\n"))
+		g.item(v.text("file_history"), untracked, func() { v.openFileHistory(p, files[0]) })
+		blame := files[0].Status != 'D' && !untracked && (files[0].Status != 'A' || p.changes.To != "")
+		g.item(v.text("blame"), !blame, func() { v.openBlame(p, files[0]) })
+	} else if dir != "" {
+		g.item(v.text("folder_history"), false, func() { v.openFolderHistory(dir) })
+	}
+}
+
+// flatCopyFileActions adds flat Copy Relative Path / Copy Full Path items for
+// files or a directory (copying the directory's own path, not its children).
+func (v *View) flatCopyFileActions(cx *core.Scope, g *menuGroups, p *filePane, files []FileChange, dir string) {
+	top := p.changes.Top
+	if top == "" {
+		top = v.path
+	}
+	if dir != "" {
+		cleanDir := strings.TrimSuffix(dir, "/")
+		g.item(v.text("copy_relative_path"), false, func() { cx.SetClipboard(cleanDir) })
+		g.item(v.text("copy_full_path"), false, func() { cx.SetClipboard(filepath.Join(top, filepath.FromSlash(cleanDir))) })
+		return
+	}
+	if len(files) == 0 {
+		return
+	}
+	args := map[string]any{"Count": len(files)}
+	g.item(v.textf("copy_relative_paths", args), false, func() {
+		out := make([]string, len(files))
+		for i, f := range files {
+			out[i] = f.Path
+		}
+		cx.SetClipboard(strings.Join(out, "\n"))
 	})
-	g.item(v.text("copy_absolute_paths"), false, func() {
-		var paths []string
-		for _, f := range files {
-			paths = append(paths, filepath.Join(p.changes.Top, filepath.FromSlash(f.Path)))
+	g.item(v.textf("copy_full_paths", args), false, func() {
+		out := make([]string, len(files))
+		for i, f := range files {
+			out[i] = filepath.Join(top, filepath.FromSlash(f.Path))
 		}
-		cx.SetClipboard(strings.Join(paths, "\n"))
+		cx.SetClipboard(strings.Join(out, "\n"))
 	})
 }
 
-// allFilesMenu is the menu of a file in a commit's, stash's or browsed set
-// of files: the common file actions, saving one file, and copying the
-// chosen paths. A commit's Changes also resets a file to the commit's
-// version or switches to its Files tab. A directory row opens its folder
-// and acts on the files below it.
+// setFilePaneExpanded expands or collapses every directory node in p for area.
+func (v *View) setFilePaneExpanded(p *filePane, area Area, open bool) {
+	if p == nil {
+		return
+	}
+	prefix := areaKeys[area]
+	for k, n := range p.tree.nodes {
+		if n.children != nil && strings.HasPrefix(k, prefix) {
+			p.open[k] = open
+		}
+	}
+	v.invalidate()
+}
+
+// allFilesMenu is the menu of a file or folder in a commit's, stash's,
+// compare's or browsed set of files, kept crisp and Fork-aligned.
 func (v *View) allFilesMenu(cx *core.Scope, p *filePane, area Area, key string) []core.MenuItem {
 	files, dir := p.chosenFiles(area, key), p.rowDir(key)
 	one := len(files) == 1 && dir == ""
 	g := &menuGroups{}
-	v.fileActions(g, p, files, dir)
-	if p == v.history.changes && dir == "" {
+	// 1. Open / Reveal / Save as… / External tools.
+	v.fileOpenActions(g, p, files, dir, true, !p.browse)
+	// 2. Reset File to / Apply File from Stash.
+	switch p {
+	case v.history.changes:
 		g.group()
-		v.restoreItems(g, v.history.selected, files)
+		v.restoreItems(g, v.history.selected, files, dir, false)
+	case v.history.files:
+		g.group()
+		v.restoreItems(g, v.history.selected, files, dir, true)
+	case v.stashFiles:
+		if one && v.stash != "" {
+			f := files[0]
+			g.group()
+			g.item(v.text("stash_apply_file"), !v.canSync(), func() { v.applyStashFile(v.stash, f) })
+		}
+	case v.compare.files:
+		g.group()
+		v.compareRestoreItems(g, files, dir)
 	}
+	// 3. Show in Files (Changes only) / File History… / Blame….
 	g.group()
-	if one {
-		if !p.browse && v.opts.OpenExternalDiff != nil {
-			g.item(v.text("open_external_diff"), false, func() { v.launchExternalDiff(p, files[0]) })
-		}
-		g.item(v.text("save_file_as"), false, func() { v.saveFileChange(p, files[0]) })
-		if p == v.history.changes && files[0].Status != 'D' {
-			g.item(v.text("show_in_files"), false, func() { v.showInFiles(files[0].Path) })
-		}
-	}
+	v.fileHistoryActions(g, p, files, dir, p == v.history.changes)
+	// 4. LFS lock/unlock when repo uses LFS.
 	if one && dir == "" && v.repo.usesLFS {
 		g.group()
 		g.item(v.text("lfs_lock_file"), !v.canSync(), func() { v.lfsLockFile(files[0].Path) })
 		g.item(v.text("lfs_unlock_file"), !v.canSync(), func() { v.lfsUnlockFile(files[0].Path, false) })
 	}
-	if len(files) > 0 {
+	// 5. Flat Copy + Custom Commands.
+	if len(files) > 0 || dir != "" {
 		g.group()
-		v.copyFileActions(cx, g, p, files)
-		v.customFileCommandItems(g, files)
+		v.flatCopyFileActions(cx, g, p, files, dir)
+		if len(files) > 0 {
+			v.customFileCommandItems(g, files)
+		}
 	}
 	return g.items
 }
 
-// restoreItems adds a submenu resetting the one chosen file to its state at
-// the commit or before it.
-func (v *View) restoreItems(g *menuGroups, commit string, files []FileChange) {
-	if len(files) != 1 {
+// restoreItems adds a submenu (or direct item on Files tab) resetting one or
+// more files or a directory to its state at or before commit.
+func (v *View) restoreItems(g *menuGroups, commit string, files []FileChange, dir string, browse bool) {
+	if len(files) == 0 && dir == "" {
 		return
 	}
 	i := commitIndex(v.repo.commits, commit)
@@ -114,39 +195,159 @@ func (v *View) restoreItems(g *menuGroups, commit string, files []FileChange) {
 		return
 	}
 	c := v.repo.commits[i]
-	file, can := files[0], v.canSync()
-	items := []core.MenuItem{{Label: v.text("restore_file_state"), Disabled: !can, OnSelect: func() { v.openRestoreFile(c.Hash, c.Short, file.Path, false) }}}
-	if len(c.Parents) > 0 {
-		items = append(items, core.MenuItem{Label: v.text("restore_file_before"), Disabled: !can, OnSelect: func() { v.openRestoreFile(c.Hash, c.Short, file.Path, true) }})
+	can := v.canSync()
+	var paths []string
+	if dir != "" {
+		paths = []string{dir}
+	} else {
+		paths = make([]string, len(files))
+		for idx, f := range files {
+			paths[idx] = f.Path
+		}
 	}
-	g.submenu(v.text("restore_file"), !can, items)
+	if browse {
+		g.item(v.text("restore_file_this_commit"), !can, func() { v.openRestoreFiles(c.Hash, c.Short, paths, false) })
+		return
+	}
+	allDeleted := dir == "" && len(files) > 0
+	allAdded := dir == "" && len(files) > 0
+	for _, f := range files {
+		if f.Status != 'D' {
+			allDeleted = false
+		}
+		if f.Status != 'A' {
+			allAdded = false
+		}
+	}
+	items := []core.MenuItem{{
+		Label:    v.text("restore_file_state"),
+		Disabled: !can || allDeleted,
+		OnSelect: func() { v.openRestoreFiles(c.Hash, c.Short, paths, false) },
+	}}
+	if len(c.Parents) > 0 {
+		items = append(items, core.MenuItem{
+			Label:    v.text("restore_file_before"),
+			Disabled: !can || allAdded,
+			OnSelect: func() { v.openRestoreFiles(c.Hash, c.Short, paths, true) },
+		})
+	}
+	label := v.text("restore_file")
+	if len(paths) > 1 {
+		label = v.text("restore_files")
+	}
+	g.submenu(label, !can || (allDeleted && (len(c.Parents) == 0 || allAdded)), items)
 }
 
-// restoring confirms resetting a file to the version a commit holds.
+// compareRestoreItems adds resetting chosen compare files to the From or To side.
+func (v *View) compareRestoreItems(g *menuGroups, files []FileChange, dir string) {
+	if (len(files) == 0 && dir == "") || v.compare.from == "" {
+		return
+	}
+	can := v.canSync()
+	var paths []string
+	if dir != "" {
+		paths = []string{dir}
+	} else {
+		paths = make([]string, len(files))
+		for i, f := range files {
+			paths[i] = f.Path
+		}
+	}
+	allAdded := dir == "" && len(files) > 0
+	allDeleted := dir == "" && len(files) > 0
+	for _, f := range files {
+		if f.Status != 'A' {
+			allAdded = false
+		}
+		if f.Status != 'D' {
+			allDeleted = false
+		}
+	}
+	fromLabel := v.commitLabel(v.compare.from)
+	g.item(v.textf("restore_file_to_rev", map[string]any{"Rev": fromLabel}), !can || allAdded, func() {
+		v.openRestoreFiles(v.compare.from, fromLabel, paths, false)
+	})
+	if v.compare.to != "" {
+		toLabel := v.commitLabel(v.compare.to)
+		g.item(v.textf("restore_file_to_rev", map[string]any{"Rev": toLabel}), !can || allDeleted, func() {
+			v.openRestoreFiles(v.compare.to, toLabel, paths, false)
+		})
+	}
+}
+
+// applyStashFile restores a single file from stash hash into the worktree.
+func (v *View) applyStashFile(hash string, f FileChange) {
+	if !v.canSync() || hash == "" {
+		return
+	}
+	v.syncRepository(opApplyStash, v.text("stash_apply_failed"), func(git Git, path string) error {
+		return git.ApplyStashFile(path, hash, f)
+	})
+}
+
+// openFileInEditor opens f in the configured external editor (using the
+// worktree file directly when available, or a temporary copy for commit/stash).
+func (v *View) openFileInEditor(p *filePane, f FileChange) {
+	if v.opts.OpenInEditor == nil {
+		return
+	}
+	title, changes, current := v.text("open_file_failed"), p.changes, p == v.current
+	go func() {
+		if current {
+			full := filepath.Join(changes.Top, filepath.FromSlash(f.Path))
+			if _, err := os.Lstat(full); err == nil {
+				v.opts.OpenInEditor(full)
+				return
+			}
+		}
+		before, after, err := v.git.FileVersions(changes, f)
+		if err == nil {
+			data := after
+			if f.Status == 'D' || data == nil {
+				data = before
+			}
+			var file string
+			if file, err = v.writeTempFile(f.Path, data); err == nil {
+				v.opts.OpenInEditor(file)
+				return
+			}
+		}
+		if err != nil {
+			v.showFileActionError(title, err)
+		}
+	}()
+}
+
+// restoring confirms resetting one or more files to the version a commit holds.
 type restoring struct {
 	open          bool
 	commit, short string
-	path          string
+	paths         []string
 	// before resets to the commit's first parent instead of the commit.
 	before bool
 }
 
 // openRestoreFile asks whether to reset path to commit's version, or its
 // first parent's.
-func (v *View) openRestoreFile(commit, short, path string, before bool) {
-	if v.canSync() {
-		v.restoring = restoring{open: true, commit: commit, short: short, path: path, before: before}
+func (v *View) openRestoreFile(commit, short, p string, before bool) {
+	v.openRestoreFiles(commit, short, []string{p}, before)
+}
+
+// openRestoreFiles asks whether to reset paths to commit's version, or its
+// first parent's.
+func (v *View) openRestoreFiles(commit, short string, paths []string, before bool) {
+	if v.canSync() && len(paths) > 0 {
+		v.restoring = restoring{open: true, commit: commit, short: short, paths: append([]string(nil), paths...), before: before}
 		v.invalidate()
 	}
 }
 
-// restoreFileDialog asks before resetting a file, whose changes cannot be
-// undone.
+// restoreFileDialog asks before resetting files, whose changes cannot be undone.
 func (v *View) restoreFileDialog(cx *core.Scope) core.Node {
 	d := &v.restoring
 	run := func() {
 		d.open = false
-		commit, file, before := d.commit, d.path, d.before
+		commit, files, before := d.commit, append([]string(nil), d.paths...), d.before
 		v.syncRepository(opRestore, v.text("restore_file_failed"), func(git Git, path string) error {
 			top, err := git.Top(path)
 			if err != nil {
@@ -155,12 +356,28 @@ func (v *View) restoreFileDialog(cx *core.Scope) core.Node {
 			if before {
 				commit += "^"
 			}
-			return git.RestoreFile(top, commit, file)
+			var errs []error
+			for _, file := range files {
+				if err := git.RestoreFile(top, commit, file); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", file, err))
+				}
+			}
+			return errors.Join(errs...)
 		})
 	}
 	return v.dialogNode(cx, dialogSpec{open: &d.open, alert: true, testID: "restore-dialog",
 		title: func() string {
-			args := map[string]any{"Path": d.path, "Commit": d.short}
+			name := ""
+			if len(d.paths) > 0 {
+				name = d.paths[0]
+			}
+			args := map[string]any{"Path": name, "Count": len(d.paths), "Commit": d.short}
+			if len(d.paths) > 1 {
+				if d.before {
+					return v.textf("restore_files_before_title", args)
+				}
+				return v.textf("restore_files_title", args)
+			}
 			if d.before {
 				return v.textf("restore_file_before_title", args)
 			}

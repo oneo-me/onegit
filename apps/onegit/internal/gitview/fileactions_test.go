@@ -61,7 +61,7 @@ func TestViewFileMenus(t *testing.T) {
 	// A worktree file opens itself and shows in the file manager.
 	app.RightClick(fileRow(AreaUnstaged, "a.txt"))
 	menu := menuLabels(app)
-	for _, item := range []string{"Open File", "Show in File Manager", "Stage", "Discard Changes…", "Copy File Paths"} {
+	for _, item := range []string{"Open File", "Show in File Manager", "Stage", "Discard Changes…", "Copy Relative Path", "Copy Full Path"} {
 		if !contains(menu, item) {
 			t.Fatalf("%q missing from %v", item, menu)
 		}
@@ -88,12 +88,12 @@ func TestViewFileMenus(t *testing.T) {
 	})
 	app.RightClick(fileRow(AreaAll, "a.txt"))
 	menu = menuLabels(app)
-	for _, item := range []string{"Open File", "Show in File Manager", "Reset File to", "Save as…", "Show in Files", "Copy File Paths", "Copy Absolute Paths"} {
+	for _, item := range []string{"Open File", "Show in File Manager", "Save as…", "Reset File to", "Show in Files", "File History…", "Blame…", "Copy Relative Path", "Copy Full Path"} {
 		if !contains(menu, item) {
 			t.Fatalf("%q missing from %v", item, menu)
 		}
 	}
-	app.ChoosePopup("Copy File Paths")
+	app.ChoosePopup("Copy Relative Path")
 	if app.Clipboard != "a.txt" {
 		t.Fatalf("copied %q", app.Clipboard)
 	}
@@ -117,11 +117,11 @@ func TestViewFileMenus(t *testing.T) {
 		t.Fatalf("files tab: selected %q, path %q", v.history.files.selected, v.history.files.path)
 	}
 
-	// The Files tab's own menu saves and copies files but does not reset or
-	// switch tabs.
+	// The Files tab's own menu saves, resets to this commit, and copies files,
+	// without showing Show in Files.
 	app.RightClick(fileRow(AreaAll, "a.txt"))
 	menu = menuLabels(app)
-	for _, item := range []string{"Open File", "Save as…", "Copy File Paths"} {
+	for _, item := range []string{"Open File", "Reset File to This Commit…", "Save as…", "Copy Relative Path", "Copy Full Path"} {
 		if !contains(menu, item) {
 			t.Fatalf("%q missing from the Files menu %v", item, menu)
 		}
@@ -185,7 +185,7 @@ func TestViewFolderMenus(t *testing.T) {
 	// instead of standing for the files below it.
 	app.RightClick(fileRow(AreaUnstaged, "sub"))
 	menu := menuLabels(app)
-	for _, item := range []string{"Open Folder", "Show in File Manager", "Stage", "Discard Changes…", "Stash 1 File…", "Copy File Paths"} {
+	for _, item := range []string{"Open Folder", "Show in File Manager", "Stage", "Discard Changes…", "Stash 1 File…", "Folder History…", "Copy Relative Path", "Copy Full Path"} {
 		if !contains(menu, item) {
 			t.Fatalf("%q missing from the folder menu %v", item, menu)
 		}
@@ -216,7 +216,7 @@ func TestViewFolderMenus(t *testing.T) {
 	})
 	app.RightClick(fileRow(AreaAll, "sub"))
 	menu = menuLabels(app)
-	for _, item := range []string{"Open Folder", "Show in File Manager", "Copy File Paths"} {
+	for _, item := range []string{"Open Folder", "Show in File Manager", "Reset File to This Commit…", "Folder History…", "Copy Relative Path", "Copy Full Path"} {
 		if !contains(menu, item) {
 			t.Fatalf("%q missing from the Files folder menu %v", item, menu)
 		}

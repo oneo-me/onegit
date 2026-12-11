@@ -1,6 +1,10 @@
 package gitview
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/nsgo-dev/nsgo/core"
+)
 
 // opBisect is the Git write advancing or resetting a bisect session.
 const opBisect = "bisect"
@@ -95,15 +99,20 @@ func (v *View) bisectReset() {
 	})
 }
 
-// bisectItems adds bisect actions to a commit's context menu.
+// bisectItems adds a Bisect submenu to a commit's context menu only while a
+// bisect session is active.
 func (v *View) bisectItems(g *menuGroups, commit Commit) {
-	can := v.canSync()
-	g.group()
-	if v.repo.bisect.Active {
-		g.item(v.text("bisect_mark_good"), !can, func() { v.bisectMark("good", commit.Hash) })
-		g.item(v.text("bisect_mark_bad"), !can, func() { v.bisectMark("bad", commit.Hash) })
-		g.item(v.text("bisect_reset"), !can, v.bisectReset)
+	if v.repo.operation.Kind != OperationBisect && !v.repo.bisect.Active {
 		return
 	}
-	g.item(v.text("bisect_start_bad"), !can, func() { v.startBisect(commit.Hash) })
+	can := v.canSync()
+	g.group()
+	items := []core.MenuItem{
+		{Label: v.text("bisect_mark_good"), Disabled: !can, OnSelect: func() { v.bisectMark("good", commit.Hash) }},
+		{Label: v.text("bisect_mark_bad"), Disabled: !can, OnSelect: func() { v.bisectMark("bad", commit.Hash) }},
+		{Label: v.text("bisect_mark_skip"), Disabled: !can, OnSelect: func() { v.bisectMark("skip", commit.Hash) }},
+		{Separator: true},
+		{Label: v.text("bisect_reset_menu"), Disabled: !can, OnSelect: v.bisectReset},
+	}
+	g.submenu(v.text("bisect_menu"), !can, items)
 }

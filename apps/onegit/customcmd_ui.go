@@ -429,6 +429,19 @@ func (s *settings) triggerCustomCommand(cmd customcmd.Command) {
 	s.triggerCustomCommandWithContext(cmd, s.customCommandContext(nil))
 }
 
+// triggerCustomCommandForRepo runs cmd targeting a specific repository path
+// from the sidebar without switching the active selection.
+func (s *settings) triggerCustomCommandForRepo(cmd customcmd.Command, repoPath string) {
+	if s.selectedProject != nil && s.selectedProject.Path == repoPath {
+		s.triggerCustomCommand(cmd)
+		return
+	}
+	s.triggerCustomCommandWithContext(cmd, customcmd.Context{
+		RepoPath:     repoPath,
+		WorktreePath: repoPath,
+	})
+}
+
 func (s *settings) triggerCustomCommandWithContext(cmd customcmd.Command, baseCtx customcmd.Context) {
 	if len(cmd.Inputs) > 0 {
 		values := make(map[string]string, len(cmd.Inputs))
@@ -1058,7 +1071,7 @@ func (s *settings) customCmdEditorDialog(cx *core.Scope) core.Node {
 
 	return ui.Dialog{
 		TestID:       "customcmd-editor-dialog",
-		Inset:        shellInset,
+		Inset:        ui.HeaderHeight,
 		Style:        core.Style{Width: core.Pt(500), MaxWidth: core.Pct(100)},
 		Open:         func() bool { s.track(); return d.open },
 		OnOpenChange: func(open bool, _ reason) { d.open = open; s.invalidate() },
@@ -1137,7 +1150,7 @@ func (s *settings) customCmdPromptDialog(cx *core.Scope) core.Node {
 	})
 	return ui.Dialog{
 		TestID:       "customcmd-prompt-dialog",
-		Inset:        shellInset,
+		Inset:        ui.HeaderHeight,
 		Style:        core.Style{Width: core.Pt(400), MaxWidth: core.Pct(100)},
 		Open:         func() bool { s.track(); return p.open },
 		OnOpenChange: func(open bool, _ reason) { p.open = open; s.invalidate() },
@@ -1234,7 +1247,7 @@ func (s *settings) customCmdOutputDialog(cx *core.Scope) core.Node {
 	})
 	return ui.Dialog{
 		TestID: "customcmd-output-dialog",
-		Inset:  shellInset,
+		Inset:  ui.HeaderHeight,
 		Style:  core.Style{Width: core.Pt(560), MaxWidth: core.Pct(100)},
 		Open:   func() bool { s.track(); return o.open },
 		OnOpenChange: func(open bool, _ reason) {

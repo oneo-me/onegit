@@ -158,6 +158,16 @@ func (l *ActivityLog) HasRunning() bool {
 	return false
 }
 
+// LatestFailed reports whether the most recent recorded operation failed.
+func (l *ActivityLog) LatestFailed() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.entries) == 0 {
+		return false
+	}
+	return l.entries[len(l.entries)-1].Status == ActivityError
+}
+
 // Clear removes all finished entries while keeping any still-running ones.
 func (l *ActivityLog) Clear() {
 	l.mu.Lock()

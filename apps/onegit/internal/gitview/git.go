@@ -406,8 +406,10 @@ func githubWebURL(remote string) string {
 // Checkout is one of a repository's worktrees.
 type Checkout struct {
 	// Path is the worktree's top; Branch its checked out branch, empty for
-	// a detached HEAD; Head the commit it has checked out.
+	// a detached HEAD; Head the commit it has checked out; Locked reports
+	// whether the worktree is locked against pruning and removal.
 	Path, Branch, Head string
+	Locked             bool
 }
 
 // Checkouts lists the worktrees of the repository containing path, its main
@@ -436,6 +438,8 @@ func (g Git) Checkouts(path string) ([]Checkout, error) {
 			cur.Head = value
 		case "branch":
 			cur.Branch = strings.TrimPrefix(value, "refs/heads/")
+		case "locked":
+			cur.Locked = true
 		case "bare", "prunable":
 			skip = true
 		}
@@ -837,8 +841,9 @@ func (g Git) RestoreFile(top, commit, path string) error {
 		return err
 	}
 	listed := false
+	prefix := strings.TrimSuffix(path, "/") + "/"
 	for name := range strings.SplitSeq(out, "\x00") {
-		if name == path {
+		if name == path || strings.HasPrefix(name, prefix) {
 			listed = true
 			break
 		}
@@ -1978,4 +1983,146 @@ func (g Git) CommitTemplate(path string) (string, error) {
 		return "", err
 	}
 	return strings.ReplaceAll(string(data), "\r\n", "\n"), nil
+}
+
+// PruneWorktrees removes stale administrative worktree metadata.
+func (g Git) PruneWorktrees(path string) error {
+	_, err := g.Run(path, "worktree", "prune")
+	return err
+}
+
+// LockWorktree locks the linked worktree at dir against pruning or removal.
+func (g Git) LockWorktree(path, dir string) error {
+	_, err := g.Run(path, "worktree", "lock", dir)
+	return err
+}
+
+// UnlockWorktree unlocks the linked worktree at dir.
+func (g Git) UnlockWorktree(path, dir string) error {
+	_, err := g.Run(path, "worktree", "unlock", dir)
+	return err
+}
+
+// RemoveWorktree removes the linked worktree at dir, forcing when force is set.
+func (g Git) RemoveWorktree(path, dir string, force bool) error {
+	args := []string{"worktree", "remove"}
+	if force {
+		args = append(args, "--force")
+	}
+	args = append(args, dir)
+	_, err := g.Run(path, args...)
+	return err
+}
+
+// PruneRemote removes stale remote-tracking branches for remote.
+func (g Git) PruneRemote(path, remote string) error {
+	return g.network(path, "remote", "prune", remote)
+}
+
+// FetchTags fetches all tags from all remotes.
+func (g Git) FetchTags(path string) error {
+	return g.network(path, "fetch", "--all", "--tags", "--quiet")
+}
+
+// ClearStashes drops all stashes in the repository.
+func (g Git) ClearStashes(path string) error {
+	_, err := g.Run(path, "stash", "clear")
+	return err
+}
+
+// StashBranch creates and checks out branch from stash hash and drops the stash.
+func (g Git) StashBranch(path, branch, hash string) error {
+	stashes, err := g.Stashes(path)
+	if err != nil {
+		return err
+	}
+	ref := hash
+	for _, s := range stashes {
+		if s.Hash == hash {
+			ref = s.Name
+			break
+		}
+	}
+	_, err = g.Run(path, "stash", "branch", branch, ref)
+	return err
+}
+
+// SaveStagedStash saves only staged changes to a new stash.
+func (g Git) SaveStagedStash(path, message string) error {
+	before, _ := g.Run(path, "rev-parse", "--verify", "--quiet", "refs/stash")
+	args := []string{"stash", "push", "--staged", "--quiet"}
+	if message != "" {
+		args = append(args, "--message", message)
+	}
+	if _, err := g.Run(path, args...); err != nil {
+		return err
+	}
+	if after, _ := g.Run(path, "rev-parse", "--verify", "--quiet", "refs/stash"); after == before {
+		return ErrNothingToStash
+	}
+	return nil
+}
+
+// ApplyStashFile restores a single file from stash hash into the working tree.
+func (g Git) ApplyStashFile(path, hash string, f FileChange) error {
+	top, err := g.Top(path)
+	if err != nil {
+		return err
+	}
+	rev := hash
+	if f.Commit != "" {
+		rev = f.Commit
+	}
+	if f.Status == 'D' {
+		_, err = g.Run(top, "--literal-pathspecs", "rm", "--force", "--ignore-unmatch", "--quiet", "--", f.Path)
+		return err
+	}
+	data, err := g.FileAt(top, rev, f.Path)
+	if err != nil {
+		return err
+	}
+	full := filepath.Join(top, filepath.FromSlash(f.Path))
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(full, data, 0o644)
+}
+
+// WorktreeDiff returns a unified diff patch for unstaged or staged changes,
+// optionally restricted to paths.
+func (g Git) WorktreeDiff(top string, staged bool, paths ...string) ([]byte, error) {
+	args := []string{"--literal-pathspecs", "diff"}
+	if staged {
+		args = append(args, "--cached")
+	}
+	args = append(args, "--")
+	args = append(args, paths...)
+	return g.output(readTimeout, top, args...)
+}
+
+// CommitFileDiff returns the unified diff patch for file in commit hash.
+func (g Git) CommitFileDiff(path, hash, file string) ([]byte, error) {
+	return g.output(readTimeout, path, "--literal-pathspecs", "diff-tree", "-p", "--root", "--no-commit-id", hash, "--", file)
+}
+
+// CommitsPatch returns concatenated format-patch output for hashes (oldest first).
+func (g Git) CommitsPatch(path string, hashes []string) ([]byte, error) {
+	var buf bytes.Buffer
+	for i, h := range hashes {
+		data, err := g.CommitPatch(path, h)
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 && buf.Len() > 0 && !bytes.HasSuffix(buf.Bytes(), []byte("\n")) {
+			buf.WriteByte('\n')
+		}
+		buf.Write(data)
+	}
+	return buf.Bytes(), nil
+}
+
+// AmendMessage rewrites HEAD's commit message without changing staged files.
+func (g Git) AmendMessage(path, message string) error {
+	_, err := g.outputWith(readTimeout, path, []byte(message), "commit", "--amend", "--only", "-F", "-")
+	return err
 }

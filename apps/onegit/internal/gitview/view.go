@@ -91,6 +91,12 @@ type Options struct {
 	// a file menu's Show in File Manager does. It runs off the engine; nil
 	// leaves that item out.
 	RevealFile func(path string)
+	// OpenInEditor opens a file or directory path in the user's configured
+	// external editor. Nil hides Open in External Editor items.
+	OpenInEditor func(path string)
+	// OpenInTerminal opens a directory in the user's configured terminal.
+	// Nil hides Open in Terminal items.
+	OpenInTerminal func(dir string)
 	// Toaster shows the view's failures as toasts.
 	Toaster *ui.Toaster
 	// DialogInset keeps the view's dialogs below the window's title bar.
@@ -150,9 +156,12 @@ type State struct {
 	ImageDiffSwipe bool `yaml:"imageDiffSwipe,omitempty" json:"imageDiffSwipe,omitempty"`
 	// FileListFlat lists changed files as flat paths instead of a tree.
 	FileListFlat bool `yaml:"fileListFlat,omitempty" json:"fileListFlat,omitempty"`
-	// BranchSortDate sorts local and remote branches by latest commit date
-	// instead of name.
+	// BranchSortDate sorts local branches by latest commit date instead of
+	// name.
 	BranchSortDate bool `yaml:"branchSortDate,omitempty" json:"branchSortDate,omitempty"`
+	// RemoteBranchSortDate sorts remote branches by latest commit date
+	// instead of name.
+	RemoteBranchSortDate bool `yaml:"remoteBranchSortDate,omitempty" json:"remoteBranchSortDate,omitempty"`
 	// TagSortDate sorts tags by latest commit date instead of name.
 	TagSortDate bool `yaml:"tagSortDate,omitempty" json:"tagSortDate,omitempty"`
 	// HideTags hides the Tags group per worktree path.
@@ -291,13 +300,18 @@ type View struct {
 	action        refAction
 	// rebase, reset, cherryPick and revert are the history's dialogs, and
 	// pushTag the tag menu's; stashRename and stashDeletion change a stash.
-	rebase        rebaseDialog
-	reset         resetDialog
-	cherryPick    cherryPickDialog
-	revert        revertDialog
-	pushTag       pushTagDialog
-	stashRename   stashRenameDialog
-	stashDeletion stashDeletionDialog
+	rebase         rebaseDialog
+	reset          resetDialog
+	cherryPick     cherryPickDialog
+	revert         revertDialog
+	pushTag        pushTagDialog
+	stashRename    stashRenameDialog
+	stashDeletion  stashDeletionDialog
+	stashClear     stashClearDialog
+	stashBranch    stashBranchDialog
+	worktreeRemove worktreeRemoveDialog
+	rewordDialog   rewordDialog
+	multiCommit    multiCommitDialog
 	// remoteDialog adds or edits a remote, remoteDeletion confirms deleting
 	// one, and stale chooses stale local branches to delete.
 	remoteDialog     remoteDialog
@@ -425,6 +439,7 @@ func (v *View) SetPath(path string) {
 	v.ignoreDialog.open, v.stopTracking.open, v.applyPatch.open = false, false, false
 	v.repoSettings.open, v.submoduleAdd.open, v.submoduleRemove.open, v.conflictResolver.open = false, false, false, false
 	v.gitFlowInit.open, v.gitFlow.open, v.lfs.open, v.prs.open, v.stats.open = false, false, false, false, false
+	v.stashClear.open, v.stashBranch.open, v.worktreeRemove.open, v.rewordDialog.open, v.multiCommit.open = false, false, false, false, false
 	v.stale = staleBranches{generation: v.stale.generation + 1}
 	v.templateLoadedPath = ""
 	v.Reload()
@@ -460,13 +475,25 @@ func (v *View) loadCommitTemplate() {
 	}()
 }
 
-// setBranchSortDate sets the Branches & Remote branches sort order and
-// rebuilds the ref trees immediately.
+// setBranchSortDate sets the Branches sort order and rebuilds the ref trees
+// immediately.
 func (v *View) setBranchSortDate(byDate bool) {
 	if v.state.BranchSortDate == byDate {
 		return
 	}
 	v.state.BranchSortDate = byDate
+	v.rebuildRefTrees()
+	v.saveState()
+	v.invalidate()
+}
+
+// setRemoteBranchSortDate sets the Remote branches sort order independently
+// of local branches and rebuilds the ref trees immediately.
+func (v *View) setRemoteBranchSortDate(byDate bool) {
+	if v.state.RemoteBranchSortDate == byDate {
+		return
+	}
+	v.state.RemoteBranchSortDate = byDate
 	v.rebuildRefTrees()
 	v.saveState()
 	v.invalidate()
@@ -485,9 +512,9 @@ func (v *View) setTagSortDate(byDate bool) {
 
 // rebuildRefTrees re-sorts the cached refs without re-running Git.
 func (v *View) rebuildRefTrees() {
-	trees := newRefTrees(v.repo.refs, v.state.BranchSortDate, v.state.TagSortDate)
+	trees := newRefTrees(v.repo.refs, v.state.BranchSortDate, v.state.RemoteBranchSortDate, v.state.TagSortDate)
 	for remote := range v.repo.remoteURLs {
-		trees.remotes = addRefFolderSorted(trees.remotes, remote, v.state.BranchSortDate)
+		trees.remotes = addRefFolderSorted(trees.remotes, remote, v.state.RemoteBranchSortDate)
 	}
 	v.repo.refTrees = trees
 }
@@ -735,7 +762,7 @@ func (v *View) loadRepository() {
 	v.repo.generation++
 	generation, known, path, git := v.repo.generation, v.repo.signature, v.path, v.git
 	reflog := v.state.ShowReflog
-	branchSortDate, tagSortDate := v.state.BranchSortDate, v.state.TagSortDate
+	branchSortDate, remoteBranchSortDate, tagSortDate := v.state.BranchSortDate, v.state.RemoteBranchSortDate, v.state.TagSortDate
 	filterKeys := append([]string(nil), v.state.RefFilters[path]...)
 	noHistory := v.text("no_history")
 	v.repo.loading = true
@@ -782,9 +809,9 @@ func (v *View) loadRepository() {
 			}
 		}
 		filterSpecs := resolveRefFilters(filterKeys, refs)
-		signature, trees := refsSignature(refs, checkouts, reflog, filterSpecs), newRefTrees(refs, branchSortDate, tagSortDate)
+		signature, trees := refsSignature(refs, checkouts, reflog, filterSpecs), newRefTrees(refs, branchSortDate, remoteBranchSortDate, tagSortDate)
 		for remote := range remoteURLs {
-			trees.remotes = addRefFolderSorted(trees.remotes, remote, branchSortDate)
+			trees.remotes = addRefFolderSorted(trees.remotes, remote, remoteBranchSortDate)
 		}
 		var commits []Commit
 		var head string
@@ -937,11 +964,19 @@ func (v *View) render(cx *core.Scope) core.Node {
 		v.revealCommit(v.repo.head)
 		v.invalidate()
 	})
+	cx.OnKeyWith("mod+shift+b", core.KeyOptions{When: core.KeyNotEditing}, func() {
+		if !v.canSync() {
+			return
+		}
+		if t, ok := v.selectedOrHeadTarget(); ok {
+			v.openRefAction(opBranch, t)
+		}
+	})
 	cx.OnKeyWith("mod+shift+g", core.KeyOptions{When: core.KeyNotEditing}, func() {
 		if !v.canSync() {
 			return
 		}
-		if t, ok := v.headTarget(); ok {
+		if t, ok := v.selectedOrHeadTarget(); ok {
 			v.openRefAction(opTag, t)
 		}
 	})
@@ -1013,6 +1048,8 @@ func (v *View) dialogs(cx *core.Scope) core.Node {
 		v.submoduleRemoveDialogView(cx), v.conflictResolverDialogView(cx),
 		v.gitFlowInitDialogView(cx), v.gitFlowDialogView(cx), v.lfsDialogView(cx),
 		v.prsDialogView(cx), v.statsDialogView(cx),
+		v.stashClearDialogView(cx), v.stashBranchDialogView(cx), v.worktreeRemoveDialogView(cx),
+		v.rewordDialogView(cx), v.multiCommitDialogView(cx),
 	}
 }
 
@@ -1022,7 +1059,7 @@ func (v *View) refsKey() string {
 	v.track()
 	var b strings.Builder
 	fmt.Fprint(&b, v.opts.Language, v.path, "\x00", v.state.ShowReflog, len(v.repo.commits), v.compare.from != "", "\x00", v.refFilter, "\x00")
-	fmt.Fprint(&b, v.state.BranchSortDate, v.state.TagSortDate, v.tagsHidden(), v.stashesHidden(), v.refFilters(), v.repo.usesLFS, v.repo.gitFlowInit, "\x00")
+	fmt.Fprint(&b, v.state.BranchSortDate, v.state.RemoteBranchSortDate, v.state.TagSortDate, v.tagsHidden(), v.stashesHidden(), v.refFilters(), v.repo.usesLFS, v.repo.gitFlowInit, "\x00")
 	added, deleted := lineTotals(v.current.changes.Files)
 	fmt.Fprint(&b, added, ",", deleted, "\x00")
 	for _, list := range [][]*refNode{v.repo.refTrees.branches, v.repo.refTrees.remotes, v.repo.refTrees.tags} {
@@ -1035,7 +1072,7 @@ func (v *View) refsKey() string {
 		b.WriteString(s.Hash + s.Message + "\n")
 	}
 	for _, c := range v.repo.checkouts {
-		b.WriteString(c.Path + c.Branch + c.Head + "\n")
+		fmt.Fprint(&b, c.Path, c.Branch, c.Head, c.Locked, "\n")
 	}
 	for _, s := range v.repo.submodules {
 		fmt.Fprint(&b, s.Path, " ", s.Commit, " ", s.State, " ", s.URL, "\n")
@@ -1076,8 +1113,20 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 			v.loadChanges()
 			v.targetChanged()
 		}, func() []core.MenuItem {
+			unstaged := areaFiles(v.current, AreaUnstaged)
+			staged := areaFiles(v.current, AreaStaged)
+			canStage := v.canStage()
 			g := &menuGroups{}
+			g.item(v.text("stage_all"), !canStage || len(unstaged) == 0, func() { v.stageFiles(AreaUnstaged, unstaged) })
+			g.item(v.text("unstage_all"), !canStage || len(staged) == 0, func() { v.stageFiles(AreaStaged, staged) })
+			g.item(v.text("discard_all"), !canStage || len(unstaged) == 0, func() { v.askDiscard(unstaged) })
+			g.group()
+			g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
+			g.item(v.text("save_unstaged_patch"), !canStage || len(unstaged) == 0, func() { v.saveWorktreePatch(false, nil, "unstaged.patch") })
+			g.item(v.text("save_staged_patch"), !canStage || len(staged) == 0, func() { v.saveWorktreePatch(true, nil, "staged.patch") })
 			g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
+			g.group()
+			g.item(v.text("refresh"), false, v.Reload)
 			return g.items
 		}, "current-changes"))
 	var count core.Node
@@ -1095,12 +1144,21 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 		}, func() []core.MenuItem {
 			g := &menuGroups{}
 			g.shortcut(v.text("search_history"), "mod+shift+f", false, v.openHistorySearch)
+			g.shortcut(v.text("reveal_head"), "mod+0", v.repo.head == "", func() {
+				v.ref = ""
+				v.revealCommit(v.repo.head)
+				v.invalidate()
+			})
 			g.check(v.text("show_reflog"), v.state.ShowReflog, false, func() {
 				v.state.ShowReflog = !v.state.ShowReflog
 				v.saveState()
 				v.loadRepository()
 			})
+			if len(v.refFilters()) > 0 {
+				g.item(v.text("clear_ref_filters"), false, v.clearRefFilters)
+			}
 			g.group()
+			g.item(v.text("fetch_menu"), !v.canSync(), v.openFetch)
 			g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
 			g.item(v.text("submodule_add"), !v.canSync(), v.openAddSubmodule)
 			g.item(v.text("stats_menu"), !v.available(), v.openStatsDialog)
@@ -1108,6 +1166,8 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 			g.group()
 			g.check(v.text("hide_tags"), v.tagsHidden(), false, func() { v.setTagsHidden(!v.tagsHidden()) })
 			g.check(v.text("hide_stashes"), v.stashesHidden(), false, func() { v.setStashesHidden(!v.stashesHidden()) })
+			g.group()
+			g.item(v.text("refresh"), false, v.Reload)
 			return g.items
 		}, "all-commits"))
 	if v.compare.from != "" {
@@ -1115,13 +1175,28 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 			func() bool { return v.section == sectionCompare }, nil, func(core.PressEvent) {
 				v.section, v.ref, v.seekChanges = sectionCompare, "", false
 				v.targetChanged()
-			}, nil, "compare")})
+			}, func() []core.MenuItem {
+				g := &menuGroups{}
+				if v.compare.to != "" {
+					g.item(v.text("compare_swap"), false, func() { v.openCompare(v.compare.to, v.compare.from) })
+				}
+				g.item(v.text("refresh"), false, v.loadCompare)
+				g.group()
+				g.item(v.text("compare_close"), false, func() {
+					v.clearCompare()
+					if v.section == sectionCompare {
+						v.section, v.ref = sectionCommits, ""
+					}
+					v.targetChanged()
+				})
+				return g.items
+			}, "compare")})
 	}
 	// A repository's only worktree needs no list.
 	if len(v.repo.checkouts) > 1 {
 		if checkouts := filterCheckouts(v.repo.checkouts, query); len(checkouts) > 0 {
 			found = true
-			nodes = append(nodes, v.refGroup(cx, "worktrees", v.text("worktrees"), lucide.FolderGit2, true, query != "", nil, v.worktreeRows(cx, checkouts)))
+			nodes = append(nodes, v.refGroup(cx, "worktrees", v.text("worktrees"), lucide.FolderGit2, true, query != "", v.worktreesGroupMenu, v.worktreeRows(cx, checkouts)))
 		}
 	}
 	if pinned := v.pinnedRefs(); len(pinned) > 0 {
@@ -1131,7 +1206,11 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 		}
 		if visible {
 			found = true
-			nodes = append(nodes, v.refGroup(cx, "pinned", v.text("pinned_refs"), lucide.Pin, true, query != "", nil, v.pinnedRows(cx, query)))
+			nodes = append(nodes, v.refGroup(cx, "pinned", v.text("pinned_refs"), lucide.Pin, true, query != "", func() []core.MenuItem {
+				g := &menuGroups{}
+				g.item(v.text("unpin_all"), false, v.clearPinned)
+				return g.items
+			}, v.pinnedRows(cx, query)))
 		}
 	}
 	groups := []struct {
@@ -1167,15 +1246,39 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 		found = true
 		nodes = append(nodes, v.refGroup(cx, "submodules", v.text("submodules"), lucide.Package, true, query != "", v.submoduleGroupMenu, v.submoduleRows(cx, subs)))
 	}
-	if _, _, hasHost := v.defaultHostingRemote(); hasHost && (query == "" || strings.Contains(strings.ToLower(v.text("prs_title")), strings.ToLower(query))) {
+	if remote, repo, hasHost := v.defaultHostingRemote(); hasHost && (query == "" || strings.Contains(strings.ToLower(v.text("prs_title")), strings.ToLower(query))) {
 		found = true
 		nodes = append(nodes, v.sidebarItem(cx, v.text("prs_title"), lucide.GitPullRequest,
-			func() bool { return false }, nil, func(core.PressEvent) { v.openPRsDialog() }, nil, "ref-pull-requests"))
+			func() bool { return false }, nil, func(core.PressEvent) { v.openPRsDialog() }, func() []core.MenuItem {
+				g := &menuGroups{}
+				g.item(v.text("prs_open_menu"), !v.available(), v.openPRsDialog)
+				g.item(v.createPRLabel(repo), !v.available(), func() { v.openCreatePRDialog(remote, repo, v.tracking.Branch) })
+				if listURL := repo.ListPRsURL(); listURL != "" {
+					g.group()
+					g.item(v.text("pr_open_list_web"), false, func() { v.openURL(cx, listURL) })
+				}
+				return g.items
+			}, "ref-pull-requests"))
 	}
 	if v.repo.usesLFS && (query == "" || strings.Contains(strings.ToLower(v.text("lfs_title")), strings.ToLower(query))) {
 		found = true
 		nodes = append(nodes, v.sidebarItem(cx, v.text("lfs_title"), lucide.HardDrive,
-			func() bool { return false }, nil, func(core.PressEvent) { v.openLFSDialog() }, nil, "ref-git-lfs"))
+			func() bool { return false }, nil, func(core.PressEvent) { v.openLFSDialog() }, func() []core.MenuItem {
+				can := v.canSync()
+				g := &menuGroups{}
+				g.item(v.text("lfs_open_menu"), !v.available(), v.openLFSDialog)
+				g.group()
+				g.item(v.text("lfs_pull_menu"), !can, func() {
+					v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Pull(context.Background(), p) })
+				})
+				g.item(v.text("lfs_fetch_menu"), !can, func() {
+					v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Fetch(context.Background(), p) })
+				})
+				g.item(v.text("lfs_prune_menu"), !can, func() {
+					v.runLFSAction(func(c gitlfs.Client, p string) error { return c.Prune(context.Background(), p) })
+				})
+				return g.items
+			}, "ref-git-lfs"))
 	}
 	if !found {
 		nodes = append(nodes, core.View{Style: core.Style{Padding: core.Symmetric(4, 8)}, Children: []core.Node{muted(cx, v.text("no_results"), 12)}})
@@ -1430,12 +1533,15 @@ func (v *View) refRows(cx *core.Scope, group string, filtering bool, nodes []*re
 		open := v.shownFunc(key, true, filtering)
 		children := []core.Node{disclosureArrow(cx, open)}
 		// A remote's folder carries the mark of its host, nearer its label
-		// than the arrow is, and its menu.
+		// than the arrow is, and its menu. Other ref folders get a folder menu.
 		var menu func() []core.MenuItem
 		if _, remote := v.repo.remoteURLs[n.path]; remote && group == "remotes" {
 			children = append(children, core.View{Style: core.Style{FlexShrink: core.NoShrink, Margin: core.Edges{Left: 2, Right: 4}},
 				Children: []core.Node{ui.Icon(remoteIcon(v.repo.github, n.path), 14, colors.Text)}})
 			menu = func() []core.MenuItem { return v.remoteMenu(cx, n.path) }
+		} else {
+			node := n
+			menu = func() []core.MenuItem { return v.refFolderMenu(cx, group, node) }
 		}
 		children = append(children, line(n.name, 13, ui.Regular, colors.Text))
 		style, _ := rowStyle(cx, treeIndent(depth), 2)
@@ -1455,25 +1561,183 @@ func (v *View) refRows(cx *core.Scope, group string, filtering bool, nodes []*re
 	return rows
 }
 
+// worktreesGroupMenu is the Worktrees heading's context menu.
+func (v *View) worktreesGroupMenu() []core.MenuItem {
+	t, hasHead := v.headTarget()
+	can := v.canSync()
+	g := &menuGroups{}
+	g.item(v.text("worktree_add_menu"), !can || !hasHead, func() { v.openRefAction(OpWorktree, t) })
+	g.item(v.text("worktree_prune"), !can, func() {
+		v.run(OpWorktree, v.text("worktree_prune_failed"), func(git Git, p string) error {
+			return git.PruneWorktrees(p)
+		})
+	})
+	return g.items
+}
+
+// refFolderMenu is the context menu for a branch, remote-subfolder, or tag folder row.
+func (v *View) refFolderMenu(cx *core.Scope, group string, folder *refNode) []core.MenuItem {
+	g := &menuGroups{}
+	g.item(v.text("expand_all"), false, func() { v.setFolderDisclosures(group, []*refNode{folder}, true) })
+	g.item(v.text("collapse_all"), false, func() { v.setFolderDisclosures(group, []*refNode{folder}, false) })
+	if group == "branches" {
+		leaves := refLeaves(folder.children)
+		pre := map[string]bool{}
+		for _, leaf := range leaves {
+			if !v.checkedOut(leaf.path) {
+				pre[leaf.path] = true
+			}
+		}
+		g.group()
+		g.item(v.textf("delete_branches_in_folder", map[string]any{"Folder": folder.path}), !v.canSync() || len(pre) == 0, func() {
+			v.openBulkPreselected(bulkDeleteBranches, pre)
+		})
+	}
+	g.group()
+	g.item(v.text("copy_folder_name"), false, func() { cx.SetClipboard(folder.path) })
+	return g.items
+}
+
+// setFolderDisclosures expands or collapses every folder node under nodes in group.
+func (v *View) setFolderDisclosures(group string, nodes []*refNode, open bool) {
+	groups := map[string]bool{}
+	for k, val := range v.state.Groups {
+		groups[k] = val
+	}
+	var walk func(list []*refNode)
+	walk = func(list []*refNode) {
+		for _, n := range list {
+			if n.children == nil {
+				continue
+			}
+			key := group + "/" + n.path + "/"
+			// Default folder disclosure is true; remove key when back to default.
+			if open {
+				delete(groups, key)
+			} else {
+				groups[key] = false
+			}
+			walk(n.children)
+		}
+	}
+	walk(nodes)
+	if len(groups) == 0 {
+		groups = nil
+	}
+	v.state.Groups = groups
+	v.saveState()
+	v.invalidate()
+}
+
+// worktreeRemoveDialog confirms removing a linked worktree, with an optional force flag.
+type worktreeRemoveDialog struct {
+	open  bool
+	path  string
+	force bool
+}
+
+func (v *View) openRemoveWorktree(dir string) {
+	if !v.canSync() || dir == "" {
+		return
+	}
+	v.worktreeRemove = worktreeRemoveDialog{open: true, path: dir}
+	v.invalidate()
+}
+
+func (v *View) worktreeRemoveDialogView(cx *core.Scope) core.Node {
+	d := &v.worktreeRemove
+	run := func() {
+		dir, force := d.path, d.force
+		d.open = false
+		v.run(OpWorktree, v.text("worktree_remove_failed"), func(git Git, p string) error {
+			return git.RemoveWorktree(p, dir, force)
+		})
+	}
+	return v.dialogNode(cx, dialogSpec{
+		open:   &d.open,
+		alert:  true,
+		testID: "worktree-remove-dialog",
+		title: func() string {
+			return v.textf("worktree_remove_title", map[string]any{"Worktree": worktreeName(d.path)})
+		},
+		body: func(cx *core.Scope) []core.Node {
+			return []core.Node{
+				muted(cx, v.text("worktree_remove_message"), 13),
+				v.toggle(cx, &d.force, v.text("worktree_remove_force"), nil),
+			}
+		},
+		actions: func(cx *core.Scope) []core.Node {
+			return []core.Node{v.cancelButton(&d.open), v.confirmButton(v.text("worktree_remove_confirm"), v.canSync, run, "confirm")}
+		},
+	})
+}
+
 // worktreeRows lists worktrees by their directory's name, the shown one in
 // bold. Choosing one selects its checked out commit, and double-clicking
 // another goes to OpenWorktree.
 func (v *View) worktreeRows(cx *core.Scope, checkouts []Checkout) []core.Node {
+	var mainPath string
+	if len(v.repo.checkouts) > 0 {
+		mainPath = path.Clean(filepath.ToSlash(v.repo.checkouts[0].Path))
+	}
 	var rows []core.Node
-	for _, w := range checkouts {
+	for _, item := range checkouts {
+		w := item
 		id := "worktrees/" + w.Path
-		shown := func() bool { return path.Clean(filepath.ToSlash(w.Path)) == path.Clean(filepath.ToSlash(v.path)) }
+		cleanW := path.Clean(filepath.ToSlash(w.Path))
+		isMain := mainPath != "" && cleanW == mainPath
+		shown := func() bool { return cleanW == path.Clean(filepath.ToSlash(v.path)) }
 		tip := w.Path
 		if w.Branch != "" {
 			tip = w.Branch + "\n" + tip
 		}
-		var menu func() []core.MenuItem
-		if v.opts.OpenWorktree != nil && !shown() {
-			menu = func() []core.MenuItem {
-				g := &menuGroups{}
+		menu := func() []core.MenuItem {
+			can := v.canSync()
+			isShown := shown()
+			g := &menuGroups{}
+			if v.opts.OpenWorktree != nil && !isShown {
 				g.item(v.textf("ref_open_worktree", map[string]any{"Worktree": worktreeName(w.Path)}), false, func() { v.opts.OpenWorktree(w.Path) })
-				return g.items
 			}
+			g.group()
+			if v.opts.OpenFile != nil {
+				g.item(v.text("open_folder"), false, func() {
+					go func() {
+						if err := v.opts.OpenFile(w.Path); err != nil {
+							v.showFileActionError(v.text("open_folder_failed"), err)
+						}
+					}()
+				})
+			}
+			if v.opts.RevealFile != nil {
+				g.item(v.text("show_in_file_manager"), false, func() { go v.opts.RevealFile(w.Path) })
+			}
+			if v.opts.OpenInTerminal != nil {
+				g.item(v.text("open_in_terminal"), false, func() { go v.opts.OpenInTerminal(w.Path) })
+			}
+			if v.opts.OpenInEditor != nil {
+				g.item(v.text("open_in_editor"), false, func() { go v.opts.OpenInEditor(w.Path) })
+			}
+			g.group()
+			if w.Locked {
+				g.item(v.text("worktree_unlock"), !can || isMain, func() {
+					v.run(OpWorktree, v.text("worktree_unlock_failed"), func(git Git, p string) error {
+						return git.UnlockWorktree(p, w.Path)
+					})
+				})
+			} else {
+				g.item(v.text("worktree_lock"), !can || isMain, func() {
+					v.run(OpWorktree, v.text("worktree_lock_failed"), func(git Git, p string) error {
+						return git.LockWorktree(p, w.Path)
+					})
+				})
+			}
+			g.item(v.text("worktree_remove"), !can || isMain || isShown, func() { v.openRemoveWorktree(w.Path) })
+			g.group()
+			g.item(v.text("copy_worktree_path"), false, func() { cx.SetClipboard(w.Path) })
+			if w.Branch != "" {
+				g.item(v.text("ref_copy_branches"), false, func() { cx.SetClipboard(w.Branch) })
+			}
+			return g.items
 		}
 		rows = append(rows, v.treeItem(cx, worktreeName(w.Path), tip, 0,
 			func() bool { return v.section == sectionCommits && v.ref == id }, shown,
@@ -1491,6 +1755,26 @@ func (v *View) worktreeRows(cx *core.Scope, checkouts []Checkout) []core.Node {
 			}, menu, "ref-"+id))
 	}
 	return rows
+}
+
+// saveWorktreePatch writes unstaged or staged diff (optionally restricted to
+// paths) to a patch file chosen by the user.
+func (v *View) saveWorktreePatch(staged bool, paths []string, defaultName string) {
+	top := v.current.changes.Top
+	if top == "" {
+		top = v.path
+	}
+	git := v.git
+	title, failed := v.text("ref_save_patch_title"), v.text("ref_save_patch_failed")
+	go func() {
+		data, err := git.WorktreeDiff(top, staged, paths...)
+		if err == nil {
+			_, err = v.saveFile(title, defaultName, data)
+		}
+		if err != nil {
+			v.showFileActionError(failed, err)
+		}
+	}()
 }
 
 // worktreeName is the last part of a worktree's path.

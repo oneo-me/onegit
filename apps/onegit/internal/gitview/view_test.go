@@ -46,7 +46,7 @@ func startView(t *testing.T, opts Options) (*View, *nsgotest.App, func(cond func
 		v = New(opts)
 		v.Bind(cx)
 		cx.Cleanup(v.Close)
-		return core.View{Style: ui.FillRest, Children: []core.Node{v.Toolbar(32), v.Node()}}
+		return core.View{Style: ui.FillRest, Children: []core.Node{row(8, v.ToolbarCompact(cx, nil), v.ToolbarUtilities(cx)), v.Node()}}
 	}, nsgotest.Size(1100, 760), nsgotest.Environment(core.Environment{OS: core.OSMacOS, Idiom: core.IdiomDesktop}))
 	wait := func(cond func() bool) {
 		t.Helper()
@@ -315,7 +315,7 @@ func TestViewRefAndCommitMenus(t *testing.T) {
 	// by default.
 	app.RightClick("id:ref-branches/feature")
 	menu := menuLabels(app)
-	for _, item := range []string{"Checkout…", "Checkout as Worktree…", "New Branch…", "New Tag…", "Delete…", "Copy Branch Name", "Merge into 'main'…"} {
+	for _, item := range []string{"Checkout…", "Checkout as Worktree…", "New Branch…", "New Tag…", "Delete 'feature'…", "Copy Branch Name", "Merge into 'main'…"} {
 		if !slices.Contains(menu, item) {
 			t.Fatalf("%q missing from %v", item, menu)
 		}
@@ -328,9 +328,9 @@ func TestViewRefAndCommitMenus(t *testing.T) {
 	app.Press("id:ref-action-dialog >> id:confirm")
 	wait(func() bool { return ready() && v.tracking.Branch == "feature-2" })
 
-	// A commit's menu copies its hash, and clicking its row selects it.
+	// A commit's menu copies its hash directly at top level, and clicking its row selects it.
 	app.RightClick(commitRow("init"))
-	app.ChoosePopup("Copy Commit Hash")
+	app.ChoosePopup("Copy Commit SHA")
 	initHash, _ := v.git.Run(mine, "rev-parse", "HEAD~1")
 	if app.Clipboard != initHash {
 		t.Fatalf("copied %q, want %q", app.Clipboard, initHash)
@@ -500,12 +500,12 @@ func TestViewDeletesBranchWithItsWorktree(t *testing.T) {
 	// The shown worktree's branch stays; another worktree's goes only with
 	// that worktree.
 	app.RightClick("id:ref-branches/main")
-	if slices.Contains(menuLabels(app), "Delete…") {
+	if slices.Contains(menuLabels(app), "Delete 'main'…") {
 		t.Fatal("offered deleting the shown worktree's branch")
 	}
 	app.ClosePopup()
 	app.RightClick("id:ref-branches/side")
-	app.ChoosePopup("Delete…")
+	app.ChoosePopup("Delete 'side'…")
 	wait(func() bool { return !v.deletion.checking })
 	app.WaitFor("label:Also delete worktree side-wt", time.Second)
 	if !v.deletion.unmerged {
@@ -575,15 +575,14 @@ func TestViewBranchMenu(t *testing.T) {
 	}
 
 	// A branch another worktree has checked out leaves out what cannot
-	// apply to it, and fast-forwards only once its upstream moves on.
-	want := []string{"Fast-Forward to 'origin/main'", "Push to 'origin'…", "-", "Merge into '123'…", "Rebase '123' on 'main'…",
-		"Interactively Rebase '123' onto 'main'…", "-", "New Branch…", "New Tag…", "-", "Tracking", "Rename…", "Pin Reference", "Filter Commits by This Ref", "-", "Copy Branch Name"}
+	// apply to it, and shows Fast-Forward only once its upstream moves on.
+	want := []string{"Push to 'origin'…", "-", "Merge into '123'…", "Rebase '123' on 'main'…",
+		"Interactively Rebase '123' onto 'main'…", "-", "New Branch…", "New Tag…", "-",
+		"Tracking", "Rename…", "Pin Reference", "Filter Commits by This Ref", "-", "Copy Branch Name"}
 	if got := menu("main"); !slices.Equal(got, want) {
-		t.Fatalf("menu %q", got)
+		t.Fatalf("menu %q, want %q", got, want)
 	}
-	if !disabled("Fast-Forward to 'origin/main'") {
-		t.Fatal("offered fast-forwarding to the same commit")
-	}
+	_ = disabled
 	app.ClosePopup()
 	theirs := filepath.Join(dir, "theirs")
 	git(t, dir, "clone", "-q", origin, theirs)
@@ -611,7 +610,7 @@ func TestViewBranchMenu(t *testing.T) {
 	// A branch no worktree has checks out, pushes from its own dialog and
 	// renames.
 	got := menu("feature")
-	for _, item := range []string{"Checkout…", "Checkout as Worktree…", "Push to 'origin'…", "Delete…"} {
+	for _, item := range []string{"Checkout…", "Checkout as Worktree…", "Push to 'origin'…", "Delete 'feature'…"} {
 		if !slices.Contains(got, item) {
 			t.Fatalf("%q missing from %q", item, got)
 		}

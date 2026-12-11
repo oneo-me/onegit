@@ -36,8 +36,20 @@ func (v *View) headTarget() (refTarget, bool) {
 	return refTarget{group: "commit", name: name, hash: v.repo.head}, true
 }
 
+// selectedOrHeadTarget returns the selected history commit when viewing All
+// commits, else headTarget.
+func (v *View) selectedOrHeadTarget() (refTarget, bool) {
+	if v.section == sectionCommits && v.history.selected != "" {
+		if i := commitIndex(v.repo.commits, v.history.selected); i >= 0 {
+			return commitTarget(v.repo.commits[i]), true
+		}
+	}
+	return v.headTarget()
+}
+
 // branchGroupMenu is the Branches heading's menu: a new branch at the
-// checked out commit, stale local branches, bulk actions and sort order.
+// checked out commit, stale local branches, bulk actions, folder expand/collapse
+// and sort order.
 func (v *View) branchGroupMenu() []core.MenuItem {
 	t, hasHead := v.headTarget()
 	g := &menuGroups{}
@@ -52,30 +64,44 @@ func (v *View) branchGroupMenu() []core.MenuItem {
 	}
 	g.item(gfLabel, !v.canSync(), v.openGitFlow)
 	g.group()
-	g.check(v.text("ref_sort_name"), !v.state.BranchSortDate, false, func() { v.setBranchSortDate(false) })
-	g.check(v.text("ref_sort_date"), v.state.BranchSortDate, false, func() { v.setBranchSortDate(true) })
-	return g.items
-}
-
-// remoteGroupMenu is the Remote branches heading's menu: adding a remote
-// and sort order.
-func (v *View) remoteGroupMenu() []core.MenuItem {
-	g := &menuGroups{}
-	g.item(v.text("remote_add"), !v.canSync(), func() { v.openRemoteDialog("") })
+	g.item(v.text("expand_all_folders"), false, func() { v.setFolderDisclosures("branches", v.repo.refTrees.branches, true) })
+	g.item(v.text("collapse_all_folders"), false, func() { v.setFolderDisclosures("branches", v.repo.refTrees.branches, false) })
 	g.group()
 	g.check(v.text("ref_sort_name"), !v.state.BranchSortDate, false, func() { v.setBranchSortDate(false) })
 	g.check(v.text("ref_sort_date"), v.state.BranchSortDate, false, func() { v.setBranchSortDate(true) })
 	return g.items
 }
 
+// remoteGroupMenu is the Remote branches heading's menu: fetching all remotes,
+// adding a remote, folder expand/collapse and independent sort order.
+func (v *View) remoteGroupMenu() []core.MenuItem {
+	g := &menuGroups{}
+	g.item(v.text("remote_fetch_all"), !v.canSync() || len(v.repo.remoteURLs) == 0, v.fetch)
+	g.item(v.text("remote_add"), !v.canSync(), func() { v.openRemoteDialog("") })
+	g.group()
+	g.item(v.text("expand_all_folders"), false, func() { v.setFolderDisclosures("remotes", v.repo.refTrees.remotes, true) })
+	g.item(v.text("collapse_all_folders"), false, func() { v.setFolderDisclosures("remotes", v.repo.refTrees.remotes, false) })
+	g.group()
+	g.check(v.text("ref_sort_name"), !v.state.RemoteBranchSortDate, false, func() { v.setRemoteBranchSortDate(false) })
+	g.check(v.text("ref_sort_date"), v.state.RemoteBranchSortDate, false, func() { v.setRemoteBranchSortDate(true) })
+	return g.items
+}
+
 // tagGroupMenu is the Tags heading's menu: a new tag at the checked out
-// commit, bulk actions, sort order and hiding tags.
+// commit, fetching all tags, bulk actions, folder expand/collapse, sort order
+// and hiding tags.
 func (v *View) tagGroupMenu() []core.MenuItem {
 	t, hasHead := v.headTarget()
 	g := &menuGroups{}
 	g.item(v.text("ref_new_tag"), !v.canSync() || !hasHead, func() { v.openRefAction(opTag, t) })
+	g.item(v.text("fetch_all_tags"), !v.canSync() || len(v.repo.remoteURLs) == 0, func() {
+		v.run(opFetch, v.text("fetch_failed"), func(git Git, p string) error { return git.FetchTags(p) })
+	})
 	g.item(v.text("bulk_push_tags"), !v.canSync(), func() { v.openBulk(bulkPushTags) })
 	g.item(v.text("bulk_delete_tags"), !v.canSync(), func() { v.openBulk(bulkDeleteTags) })
+	g.group()
+	g.item(v.text("expand_all_folders"), false, func() { v.setFolderDisclosures("tags", v.repo.refTrees.tags, true) })
+	g.item(v.text("collapse_all_folders"), false, func() { v.setFolderDisclosures("tags", v.repo.refTrees.tags, false) })
 	g.group()
 	g.check(v.text("ref_sort_name"), !v.state.TagSortDate, false, func() { v.setTagSortDate(false) })
 	g.check(v.text("ref_sort_date"), v.state.TagSortDate, false, func() { v.setTagSortDate(true) })
@@ -84,21 +110,37 @@ func (v *View) tagGroupMenu() []core.MenuItem {
 	return g.items
 }
 
-// stashGroupMenu is the Stashes heading's menu: hiding stashes.
+// stashGroupMenu is the Stashes heading's menu: saving, applying/popping the
+// latest stash, clearing all stashes, and hiding stashes.
 func (v *View) stashGroupMenu() []core.MenuItem {
+	can := v.canSync()
 	g := &menuGroups{}
+	g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
+	if len(v.repo.stashes) > 0 {
+		latest := v.repo.stashes[0]
+		g.item(v.text("stash_apply_latest"), !can, func() { v.openApplyStash(latest) })
+		g.item(v.text("stash_pop_latest"), !can, func() { v.popStash(latest) })
+		g.group()
+		g.item(v.text("stash_clear_all"), !can, v.openClearStashes)
+	}
+	g.group()
 	g.check(v.text("hide_stashes"), v.stashesHidden(), false, func() { v.setStashesHidden(!v.stashesHidden()) })
 	return g.items
 }
 
-// remoteMenu is a remote's menu: fetching, editing or deleting it,
-// fetching it whenever a worktree opens, opening it on GitHub, adding
-// another remote and copying its address.
+// remoteMenu is a remote's menu: fetching, pruning, editing or deleting it,
+// fetching it whenever a worktree opens, opening it on its hosting provider,
+// Pull Requests, adding another remote and copying its name or address.
 func (v *View) remoteMenu(cx *core.Scope, remote string) []core.MenuItem {
 	can := v.canSync()
 	args := map[string]any{"Remote": remote}
 	g := &menuGroups{}
 	g.item(v.textf("remote_fetch", args), !can, func() { v.fetchRemotes([]string{remote}) })
+	g.item(v.textf("remote_prune", args), !can, func() {
+		v.run(opFetch, v.text("remote_prune_failed"), func(git Git, p string) error {
+			return git.PruneRemote(p, remote)
+		})
+	})
 	g.item(v.textf("remote_edit", args), !can, func() { v.openRemoteDialog(remote) })
 	g.item(v.textf("remote_delete", args), !can, func() {
 		v.remoteDeletion = remoteDeletion{open: true, name: remote}
@@ -107,17 +149,22 @@ func (v *View) remoteMenu(cx *core.Scope, remote string) []core.MenuItem {
 	g.group()
 	automatic := v.autoFetch(remote)
 	g.check(v.textf("remote_auto_fetch", args), automatic, false, func() { v.setAutoFetch(remote, !automatic) })
-	g.group()
 	url := v.repo.remoteURLs[remote]
-	if page := githubWebURL(url); page != "" {
-		g.item(v.text("remote_view_github"), false, func() { cx.OpenURL(page, nil) })
+	if repo, ok := hostingRepoForURL(url); ok {
+		g.group()
+		g.item(v.viewOnProviderLabel(repo), false, func() { v.openURL(cx, repo.HomeURL()) })
+		g.item(v.text("prs_menu"), !v.available(), func() { v.openPRsDialogFor(remote, repo, false, "") })
 	}
 	g.group()
 	g.item(v.text("remote_add"), !can, func() { v.openRemoteDialog("") })
-	if url != "" {
-		g.group()
-		g.item(v.text("remote_copy"), false, func() { cx.SetClipboard(url) })
+	g.group()
+	copyItems := []core.MenuItem{
+		{Label: v.text("remote_copy_name"), OnSelect: func() { cx.SetClipboard(remote) }},
 	}
+	if url != "" {
+		copyItems = append(copyItems, core.MenuItem{Label: v.text("remote_copy"), OnSelect: func() { cx.SetClipboard(url) }})
+	}
+	g.submenu(v.text("copy_menu"), false, copyItems)
 	return g.items
 }
 

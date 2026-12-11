@@ -1,8 +1,10 @@
 package gitview
 
 import (
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -287,6 +289,194 @@ func (v *View) saveCommitPatch(commit Commit) {
 			v.dispatch(func() { v.toast(failed, err) })
 		}
 	}()
+}
+
+// saveCommitsPatch writes concatenated patches for commits (oldest first).
+func (v *View) saveCommitsPatch(commits []Commit) {
+	if len(commits) == 0 {
+		return
+	}
+	hashes := make([]string, len(commits))
+	for i, c := range commits {
+		hashes[i] = c.Hash
+	}
+	name := fmt.Sprintf("%s-%d-commits.patch", commits[0].Short, len(commits))
+	path, git := v.path, v.git
+	title, failed := v.text("ref_save_patch_title"), v.text("ref_save_patch_failed")
+	go func() {
+		data, err := git.CommitsPatch(path, hashes)
+		if err == nil {
+			_, err = v.saveFile(title, name, data)
+		}
+		if err != nil {
+			v.dispatch(func() { v.toast(failed, err) })
+		}
+	}()
+}
+
+// rewordDialog edits HEAD's commit message via git commit --amend --only.
+type rewordDialog struct {
+	open    bool
+	commit  Commit
+	message string
+}
+
+func (v *View) openRewordHead(commit Commit) {
+	if !v.canSync() {
+		return
+	}
+	v.rewordDialog = rewordDialog{open: true, commit: commit, message: fullMessage(commit)}
+	v.invalidate()
+}
+
+func (v *View) rewordDialogView(cx *core.Scope) core.Node {
+	d := &v.rewordDialog
+	ready := func() bool {
+		msg := strings.TrimSpace(d.message)
+		return msg != "" && msg != strings.TrimSpace(fullMessage(d.commit)) && v.canSync()
+	}
+	run := func() {
+		msg := strings.TrimSpace(d.message)
+		if msg == "" {
+			return
+		}
+		d.open = false
+		v.run(opCommit, v.text("edit_commit_message_failed"), func(git Git, path string) error {
+			return git.AmendMessage(path, msg)
+		})
+	}
+	return v.dialogNode(cx, dialogSpec{
+		open:        &d.open,
+		width:       480,
+		testID:      "reword-dialog",
+		title:       func() string { return v.text("edit_commit_message_title") },
+		description: func() string { return v.text("edit_commit_message_description") },
+		body: func(cx *core.Scope) []core.Node {
+			return []core.Node{
+				ui.Input{
+					Multiline: true,
+					Label:     v.text("commit_message_label"),
+					TestID:    "reword-head-message",
+					Value:     func() string { v.watch(); return d.message },
+					OnChange:  func(s string) { d.message = s; v.edited() },
+					Style:     core.Style{FontSize: 13, Height: core.Pt(120)},
+				},
+			}
+		},
+		actions: func(cx *core.Scope) []core.Node {
+			return []core.Node{v.cancelButton(&d.open), v.confirmButton(v.text("save"), ready, run, "confirm")}
+		},
+	})
+}
+
+type multiCommitOp int
+
+const (
+	multiOpCherryPick multiCommitOp = iota
+	multiOpRevert
+)
+
+// multiCommitDialog confirms cherry-picking or reverting multiple commits.
+type multiCommitDialog struct {
+	open          bool
+	op            multiCommitOp
+	commits       []Commit
+	commitChanges bool
+	appendOrigin  bool
+}
+
+func (v *View) openMultiCommit(op multiCommitOp, commits []Commit) {
+	if !v.canSync() || len(commits) == 0 {
+		return
+	}
+	v.multiCommit = multiCommitDialog{
+		open:          true,
+		op:            op,
+		commits:       append([]Commit(nil), commits...),
+		commitChanges: true,
+		appendOrigin:  v.state.CherryPickAppend,
+	}
+	v.invalidate()
+}
+
+func (v *View) multiCommitDialogView(cx *core.Scope) core.Node {
+	d := &v.multiCommit
+	run := func() {
+		commits := append([]Commit(nil), d.commits...)
+		op := d.op
+		commitChanges, appendOrigin := d.commitChanges, d.appendOrigin && d.commitChanges
+		d.open = false
+		if op == multiOpCherryPick {
+			v.state.CherryPickAppend = appendOrigin
+			v.saveState()
+			v.run(opCherryPick, v.text("ref_cherry_pick_failed"), func(git Git, path string) error {
+				for _, c := range commits {
+					o := CherryPickOptions{Commit: commitChanges, AppendOrigin: appendOrigin}
+					if len(c.Parents) > 1 {
+						o.Parent = 1
+					}
+					if err := git.CherryPick(path, c.Hash, o); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			return
+		}
+		v.run(opRevert, v.text("ref_revert_failed"), func(git Git, path string) error {
+			// Revert newest first to minimize conflicts.
+			for i := len(commits) - 1; i >= 0; i-- {
+				c := commits[i]
+				o := RevertOptions{Commit: commitChanges}
+				if len(c.Parents) > 1 {
+					o.Parent = 1
+				}
+				if err := git.Revert(path, c.Hash, o); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	return v.dialogNode(cx, dialogSpec{
+		open:   &d.open,
+		width:  440,
+		testID: "multi-commit-dialog",
+		title: func() string {
+			args := map[string]any{"Count": len(d.commits)}
+			if d.op == multiOpCherryPick {
+				return v.textf("cherry_pick_multi_title", args)
+			}
+			return v.textf("revert_multi_title", args)
+		},
+		description: func() string {
+			if d.op == multiOpCherryPick {
+				return v.text("ref_cherry_pick_description")
+			}
+			return v.text("ref_revert_description")
+		},
+		body: func(cx *core.Scope) []core.Node {
+			var nodes []core.Node
+			for _, c := range d.commits {
+				nodes = append(nodes, v.targetChoice(cx, commitTarget(c)))
+			}
+			list := ui.ScrollView{Style: core.Style{MaxHeight: core.Pt(160)}, ContentStyle: core.Style{Gap: 4}, Children: nodes}
+			out := []core.Node{list, v.formOption(refLabelWidth, &d.commitChanges, v.text("ref_commit_changes"), v.invalidate)}
+			if d.op == multiOpCherryPick {
+				out = append(out, core.Show{When: func() bool { v.watch(); return d.commitChanges }, Then: func(cx *core.Scope) core.Node {
+					return v.formOption(refLabelWidth, &d.appendOrigin, v.text("ref_append_origin"), nil)
+				}})
+			}
+			return out
+		},
+		actions: func(cx *core.Scope) []core.Node {
+			label := v.text("ref_revert_confirm")
+			if d.op == multiOpCherryPick {
+				label = v.text("ref_cherry_pick_confirm")
+			}
+			return []core.Node{v.cancelButton(&d.open), v.confirmButton(label, v.canSync, run, "confirm")}
+		},
+	})
 }
 
 // saveFile asks where to write data and writes it there. It runs off the

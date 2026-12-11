@@ -11,7 +11,6 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
-	"github.com/oneo-me/onegit/apps/onegit/internal/customcmd"
 	"github.com/oneo-me/onegit/apps/onegit/internal/exttools"
 	"github.com/oneo-me/onegit/apps/onegit/internal/launchers"
 )
@@ -47,20 +46,20 @@ func (s *settings) launcher(kind string) *launchers.Installed {
 	return launchers.Resolve(s.installed, kind, "")
 }
 
-// launcherButtons follow the Git actions with raised icon buttons opening the
-// selected worktree in the chosen file manager, terminal and development
-// tool, then the repository's GitHub page.
+// launcherButtons follow the centered Git sync pill with quiet ghost icon
+// buttons opening the selected worktree in the chosen file manager, terminal,
+// external editor and hosting web page, followed by a hairline divider when
+// any launcher button is shown.
 func (s *settings) launcherButtons(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
 	key := func() string {
 		s.track()
-		k := s.overview.SelectedPath + "\x00" + s.gitView().GitHubPage()
+		provider, page := s.gitView().HostingPage()
+		k := s.overview.SelectedPath + "\x00" + provider + "\x00" + page
 		for _, kind := range launchers.Kinds {
 			if l := s.launcher(kind); l != nil {
 				k += "\x00" + l.ID
 			}
-		}
-		for _, cmd := range s.enabledRepoCustomCommands() {
-			k += "\x00cmd:" + cmd.ID + ":" + cmd.Name
 		}
 		return k
 	}
@@ -69,57 +68,96 @@ func (s *settings) launcherButtons(cx *core.Scope) core.Node {
 		if dir := s.overview.SelectedPath; dir != "" {
 			for _, kind := range launchers.Kinds {
 				if l := s.launcher(kind); l != nil {
-					buttons = append(buttons, ui.IconButton{Icon: launchers.Glyph(kind), Label: fmt.Sprintf(s.text("在 %s 中打开"), l.Name),
-						Variant: ui.IconButtonRaised, Size: 32, IconSize: 16, TestID: "launcher-" + kind, OnPress: func() { s.openWith(l, dir) }})
+					inst := l
+					buttons = append(buttons, ui.IconButton{
+						Icon:     launchers.Glyph(kind),
+						Label:    fmt.Sprintf(s.text("在 %s 中打开"), inst.Name),
+						Variant:  ui.IconButtonGhost,
+						Size:     28,
+						IconSize: 15,
+						Tint:     colors.Muted,
+						TestID:   "launcher-" + kind,
+						OnPress:  func() { s.openWith(inst, dir) },
+					})
 				}
 			}
-			if cmds := s.enabledRepoCustomCommands(); len(cmds) > 0 {
-				buttons = append(buttons, s.customCommandsMenuButton(cx, cmds))
-			}
 		}
-		if page := s.gitView().GitHubPage(); page != "" {
-			buttons = append(buttons, ui.IconButton{Icon: lucide.Globe, Label: s.text("在 GitHub 上打开"), Variant: ui.IconButtonRaised, Size: 32, IconSize: 16,
-				TestID: "open-github", OnPress: func() { cx.OpenURL(page, nil) }})
+		if provider, page := s.gitView().HostingPage(); provider != "" && page != "" {
+			u := page
+			buttons = append(buttons, ui.IconButton{
+				Icon:     lucide.Globe,
+				Label:    fmt.Sprintf(s.text("在 %s 上打开"), provider),
+				Variant:  ui.IconButtonGhost,
+				Size:     28,
+				IconSize: 15,
+				Tint:     colors.Muted,
+				TestID:   "open-github",
+				OnPress:  func() { s.openExternalURL(u) },
+			})
 		}
-		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: buttons}
+		if len(buttons) == 0 {
+			return nil
+		}
+		group := core.View{
+			Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2, FlexShrink: core.NoShrink},
+			Children: buttons,
+		}
+		divider := core.View{
+			TestID: "title-launcher-divider",
+			Style:  core.Style{Width: core.Pt(1), Height: core.Pt(16), Margin: core.Symmetric(0, 4), FlexShrink: core.NoShrink},
+			StyleFunc: func() core.Style {
+				return core.Style{Background: colors.Line()}
+			},
+		}
+		return core.View{
+			Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink},
+			Children: []core.Node{group, divider},
+		}
 	})
 }
 
-// customCommandsMenuButton is the compact title-bar menu listing enabled
-// repository-scoped custom commands.
-func (s *settings) customCommandsMenuButton(cx *core.Scope, cmds []customcmd.Command) core.Node {
-	colors := ui.ColorsOf(cx)
-	items := make([]core.Node, 0, len(cmds))
-	for _, cmd := range cmds {
-		c := cmd
-		icon := lucide.Terminal
-		if c.Action == customcmd.ActionURL {
-			icon = lucide.Globe
+// openInEditor opens path in the configured external editor off the engine,
+// showing a toast if none is configured or launching fails. Safe to call from
+// any goroutine.
+func (s *settings) openInEditor(path string) {
+	if strings.TrimSpace(path) == "" {
+		return
+	}
+	s.post(func() {
+		l := s.launcher(launchers.Editor)
+		if l == nil {
+			s.showToast(ui.ToastContent{
+				ID:          "open-editor",
+				Type:        ui.ToastError,
+				Title:       s.text("未配置外部编辑器"),
+				Description: s.text("请在“设置 → 工具”中选择开发工具。"),
+			})
+			return
 		}
-		items = append(items, ui.MenuItem{
-			Text:     c.Name,
-			Icon:     icon,
-			Shortcut: c.Shortcut,
-			TestID:   "title-customcmd-" + c.ID,
-			OnSelect: func() { s.triggerCustomCommand(c) },
-		})
+		s.openWith(l, path)
+	})
+}
+
+// openInTerminal opens dir in the configured terminal off the engine, showing
+// a toast if none is configured or launching fails. Safe to call from any
+// goroutine.
+func (s *settings) openInTerminal(dir string) {
+	if strings.TrimSpace(dir) == "" {
+		return
 	}
-	return ui.Menu{
-		Label:  s.text("自定义命令"),
-		TestID: "customcmd-menu",
-		Trigger: ui.Button{
-			Variant: ui.ButtonGhost,
-			Style:   core.Style{Width: core.Pt(32), Height: core.Pt(32), Padding: core.All(0), CornerRadius: 16},
-		},
-		Face: core.View{
-			Style: core.Style{Width: core.Pt(32), Height: core.Pt(32), CornerRadius: 16, BorderWidth: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-			StyleFunc: func() core.Style {
-				return core.Style{Background: colors.Raised(), BorderColor: colors.Border(), Hover: &core.Style{Background: colors.Hover()}}
-			},
-			Children: []core.Node{ui.Icon(lucide.Terminal, 15, colors.Text)},
-		},
-		Children: items,
-	}
+	s.post(func() {
+		l := s.launcher(launchers.Terminal)
+		if l == nil {
+			s.showToast(ui.ToastContent{
+				ID:          "open-terminal",
+				Type:        ui.ToastError,
+				Title:       s.text("未配置终端"),
+				Description: s.text("请在“设置 → 工具”中选择终端。"),
+			})
+			return
+		}
+		s.openWith(l, dir)
+	})
 }
 
 // openWith opens dir with the launcher off the engine, showing a toast

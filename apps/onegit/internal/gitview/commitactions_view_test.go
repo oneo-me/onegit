@@ -33,13 +33,32 @@ func TestViewCommitActions(t *testing.T) {
 	initHash, _ := v.git.Run(repo, "rev-parse", "HEAD~1")
 	topicHash, _ := v.git.Run(repo, "rev-parse", "topic")
 
-	// A commit's menu offers the history actions Fork keeps there.
+	// A commit's menu on an ancestor of HEAD matches Fork's crisp 11-item structure
+	// (plus leading ref submenus when refs point at it): Interactive Rebase submenu
+	// instead of Merge/Rebase, no Bisect when inactive, and flat Copy Commit SHA / Info.
 	app.RightClick(commitRow("second"))
 	menu := menuLabels(app)
-	for _, item := range []string{"Checkout Commit…", "Reset 'main' to Here…", "Cherry-pick…", "Revert…", "Save as Patch…", "Copy Commit Info"} {
-		if !contains(menu, item) {
-			t.Fatalf("%q missing from %v", item, menu)
+	wantHead := []string{
+		"main", "New Branch…", "New Tag…", "Interactive Rebase",
+		"Reset 'main' to Here…", "Checkout Commit…", "Cherry-pick Commit…",
+		"Revert Commit…", "Save as Patch…", "Compare to Local Changes",
+		"Copy Commit SHA", "Copy Commit Info",
+	}
+	if strings.Join(menu, "|") != strings.Join(wantHead, "|") {
+		t.Fatalf("HEAD commit menu = %v, want %v", menu, wantHead)
+	}
+	app.ClosePopup()
+
+	// Non-ancestor commit shows Merge & Rebase and hides Interactive Rebase.
+	app.RightClick(commitRow("topic work"))
+	topicMenu := menuLabels(app)
+	for _, want := range []string{"Merge into 'main'…", "Rebase 'main' onto Here…", "Copy Commit SHA", "Copy Commit Info"} {
+		if !contains(topicMenu, want) {
+			t.Fatalf("%q missing from non-ancestor menu %v", want, topicMenu)
 		}
+	}
+	if contains(topicMenu, "Interactive Rebase") {
+		t.Fatalf("non-ancestor menu should hide Interactive Rebase: %v", topicMenu)
 	}
 	app.ClosePopup()
 
@@ -57,7 +76,7 @@ func TestViewCommitActions(t *testing.T) {
 	// Cherry-picking another branch's commit records it, appending its
 	// origin.
 	app.RightClick(commitRow("topic work"))
-	app.ChoosePopup("Cherry-pick…")
+	app.ChoosePopup("Cherry-pick Commit…")
 	app.WaitFor("label:Commit the changes", time.Second)
 	app.Press("label:Append origin to commit message")
 	app.Press("id:cherry-pick-dialog >> id:confirm")
@@ -71,7 +90,7 @@ func TestViewCommitActions(t *testing.T) {
 
 	// A revert records the opposite commit.
 	app.RightClick(commitRow("topic work") + " >> nth=0")
-	app.ChoosePopup("Revert…")
+	app.ChoosePopup("Revert Commit…")
 	app.WaitFor("id:revert-dialog", time.Second)
 	head := v.repo.head
 	app.Press("id:revert-dialog >> id:confirm")
@@ -80,10 +99,10 @@ func TestViewCommitActions(t *testing.T) {
 		t.Fatalf("reverted %q", subject)
 	}
 
-	// Copying a commit's summary and saving its patch.
+	// Copying a commit's full info directly at top level and saving its patch.
 	app.RightClick(commitRow("init"))
 	app.ChoosePopup("Copy Commit Info")
-	if got := app.Clipboard; !strings.Contains(got, " - init") {
+	if got := app.Clipboard; !strings.Contains(got, initHash) || !strings.Contains(got, "init") {
 		t.Fatalf("copied %q", got)
 	}
 	app.RightClick(commitRow("init"))
@@ -161,13 +180,12 @@ func TestViewStashMenu(t *testing.T) {
 	wait(func() bool { return !v.Loading() && len(v.repo.stashes) == 1 })
 	stash := "id:stash-" + v.repo.stashes[0].Hash
 
-	// A stash's menu applies, renames or deletes it, or saves its patch.
+	// A stash's menu stays crisp with 6 items and no Copy submenu.
 	app.RightClick(stash)
 	menu := menuLabels(app)
-	for _, item := range []string{"Apply…", "Rename…", "Save as Patch…", "Delete…"} {
-		if !contains(menu, item) {
-			t.Fatalf("%q missing from %v", item, menu)
-		}
+	wantStash := []string{"Apply Stash…", "Pop Stash", "Create Branch from Stash…", "Rename…", "Save as Patch…", "Delete Stash…"}
+	if strings.Join(menu, "|") != strings.Join(wantStash, "|") {
+		t.Fatalf("stash menu = %v, want %v", menu, wantStash)
 	}
 	app.ClosePopup()
 
@@ -183,7 +201,7 @@ func TestViewStashMenu(t *testing.T) {
 
 	// Deleting asks first and leaves no stash.
 	app.RightClick("id:stash-" + v.repo.stashes[0].Hash)
-	app.ChoosePopup("Delete…")
+	app.ChoosePopup("Delete Stash…")
 	app.WaitFor("text:Delete stash?", time.Second)
 	app.Press("id:stash-delete-dialog >> id:confirm")
 	wait(func() bool { return !v.Loading() && len(v.repo.stashes) == 0 })
@@ -200,15 +218,15 @@ func TestViewStashesChosenFilesAndCopiesPaths(t *testing.T) {
 	}
 	wait(shown(2))
 
-	// The file menu copies the paths and can stash just that file.
+	// The file menu copies paths directly (flat) and can stash just that file.
 	app.RightClick(fileRow(AreaUnstaged, "a.txt"))
 	menu := menuLabels(app)
-	for _, item := range []string{"Stash 1 File…", "Copy File Paths", "Copy Absolute Paths"} {
+	for _, item := range []string{"Stash 1 File…", "Copy Relative Path", "Copy Full Path"} {
 		if !contains(menu, item) {
 			t.Fatalf("%q missing from %v", item, menu)
 		}
 	}
-	app.ChoosePopup("Copy File Paths")
+	app.ChoosePopup("Copy Relative Path")
 	if app.Clipboard != "a.txt" {
 		t.Fatalf("copied %q", app.Clipboard)
 	}

@@ -27,13 +27,29 @@ type blameDialog struct {
 // openFileHistory reads the commits that changed f in the checked out
 // branch's history.
 func (v *View) openFileHistory(p *filePane, f FileChange) {
+	v.openPathHistory(f.Path, false)
+}
+
+// openFolderHistory reads the commits that changed any file under dir in the
+// checked out branch's history.
+func (v *View) openFolderHistory(dir string) {
+	v.openPathHistory(dir, true)
+}
+
+func (v *View) openPathHistory(relPath string, folder bool) {
 	d := &v.fileHistory
-	d.open, d.loading, d.path, d.err, d.commits = true, true, f.Path, "", nil
+	d.open, d.loading, d.path, d.err, d.commits = true, true, relPath, "", nil
 	d.generation++
 	generation, git, path := d.generation, v.git, v.path
 	v.invalidate()
 	go func() {
-		commits, err := git.FileHistory(path, f.Path)
+		var commits []Commit
+		var err error
+		if folder {
+			commits, err = git.FolderHistory(path, relPath)
+		} else {
+			commits, err = git.FileHistory(path, relPath)
+		}
 		v.dispatch(func() {
 			if generation != d.generation || v.closed {
 				return

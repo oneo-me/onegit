@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -12,18 +13,23 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
 )
 
-// repoTracking holds in-memory ahead/behind commit counts for a repository's
-// active worktree. It is never persisted to state.yaml.
+// repoTracking holds in-memory ahead/behind commit counts and cached hosting
+// metadata for a repository's active worktree. It is never persisted to
+// state.yaml.
 type repoTracking struct {
-	Ahead  int
-	Behind int
+	Ahead           int
+	Behind          int
+	HostingProvider string
+	HostingURL      string
 }
 
 const (
 	trackingWorkers = 5
 	trackingTimeout = 5 * time.Second
+	fetchTimeout    = 60 * time.Second
 )
 
 type trackingTarget struct {
@@ -55,23 +61,129 @@ func readRepoTracking(ctx context.Context, path string) (repoTracking, error) {
 		return repoTracking{}, err
 	}
 	tracking, detached, unborn, _, hasAB := parseStatusBranch(string(out))
-	if hasAB || detached || unborn {
-		return tracking, nil
+	upstream := parseStatusUpstream(string(out))
+	if !hasAB && !detached && !unborn {
+		revCtx, revCancel := context.WithTimeout(ctx, trackingTimeout)
+		defer revCancel()
+		rev := exec.CommandContext(revCtx, "git", "-C", path, "rev-list", "--count", "HEAD", "--not", "--remotes")
+		rev.Env = env
+		hideConsole(rev)
+		revOut, err := rev.Output()
+		if revCtx.Err() != nil {
+			return repoTracking{}, revCtx.Err()
+		}
+		if err != nil {
+			return repoTracking{}, err
+		}
+		ahead, _ := strconv.Atoi(strings.TrimSpace(string(revOut)))
+		tracking = repoTracking{Ahead: ahead}
 	}
-	revCtx, revCancel := context.WithTimeout(ctx, trackingTimeout)
-	defer revCancel()
-	rev := exec.CommandContext(revCtx, "git", "-C", path, "rev-list", "--count", "HEAD", "--not", "--remotes")
-	rev.Env = env
-	hideConsole(rev)
-	revOut, err := rev.Output()
-	if revCtx.Err() != nil {
-		return repoTracking{}, revCtx.Err()
+	tracking.HostingProvider, tracking.HostingURL = readRepoHosting(ctx, path, upstream, env)
+	return tracking, nil
+}
+
+// parseStatusUpstream extracts the `# branch.upstream` value from
+// `git status --porcelain=v2 --branch -z`.
+func parseStatusUpstream(output string) string {
+	for _, entry := range strings.Split(output, "\x00") {
+		if !strings.HasPrefix(entry, "# ") {
+			if entry == "" {
+				continue
+			}
+			break
+		}
+		if rest, ok := strings.CutPrefix(entry, "# branch.upstream "); ok {
+			return strings.TrimSpace(rest)
+		}
 	}
+	return ""
+}
+
+// readRepoHosting resolves the repository's primary hosted web page from its
+// configured Git remotes off the engine. Missing remotes simply return empty
+// strings without failing tracking.
+func readRepoHosting(ctx context.Context, path, upstream string, env []string) (provider, webURL string) {
+	cfgCtx, cancel := context.WithTimeout(ctx, trackingTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cfgCtx, "git", "-C", path, "config", "--get-regexp", `^remote\..*\.url$`)
+	cmd.Env = env
+	hideConsole(cmd)
+	out, err := cmd.Output()
 	if err != nil {
-		return repoTracking{}, err
+		return "", ""
 	}
-	ahead, _ := strconv.Atoi(strings.TrimSpace(string(revOut)))
-	return repoTracking{Ahead: ahead}, nil
+	remotes := parseRemoteURLConfig(string(out))
+	return pickHostingRemote(remotes, upstream)
+}
+
+func parseRemoteURLConfig(output string) map[string]string {
+	remotes := map[string]string{}
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		key, rawURL, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		if !strings.HasPrefix(key, "remote.") || !strings.HasSuffix(key, ".url") {
+			continue
+		}
+		name := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".url")
+		rawURL = strings.TrimSpace(rawURL)
+		if name != "" && rawURL != "" {
+			if _, exists := remotes[name]; !exists {
+				remotes[name] = rawURL
+			}
+		}
+	}
+	return remotes
+}
+
+func pickHostingRemote(remotes map[string]string, upstream string) (provider, webURL string) {
+	if len(remotes) == 0 {
+		return "", ""
+	}
+	parse := func(raw string) (string, string, bool) {
+		ref, ok := hosting.ParseRemoteURL(raw)
+		if !ok || !ref.Provider.Valid() || ref.HomeURL() == "" {
+			return "", "", false
+		}
+		return ref.Provider.DisplayName(), ref.HomeURL(), true
+	}
+	// 1. Tracked upstream remote (longest remote name prefix match).
+	if upstream != "" {
+		best := ""
+		for name := range remotes {
+			if strings.HasPrefix(upstream, name+"/") && len(name) > len(best) {
+				best = name
+			}
+		}
+		if best != "" {
+			if p, u, ok := parse(remotes[best]); ok {
+				return p, u
+			}
+		}
+	}
+	// 2. origin remote.
+	if raw, ok := remotes["origin"]; ok {
+		if p, u, ok := parse(raw); ok {
+			return p, u
+		}
+	}
+	// 3. Only remote, or first recognized hosted remote in deterministic order.
+	names := make([]string, 0, len(remotes))
+	for name := range remotes {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if p, u, ok := parse(remotes[name]); ok {
+			return p, u
+		}
+	}
+	return "", ""
 }
 
 // parseStatusBranch extracts branch tracking metadata from
@@ -111,16 +223,200 @@ func parseStatusBranch(output string) (tracking repoTracking, detached, unborn, 
 	return tracking, detached, unborn, hasUpstream, hasAB
 }
 
+// resolveWorktreePath returns worktreePath if it exists as a directory on
+// disk, falling back to repoPath otherwise.
+func resolveWorktreePath(repoPath, worktreePath string) string {
+	if worktreePath != "" && worktreePath != repoPath {
+		if info, err := os.Stat(worktreePath); err == nil && info.IsDir() {
+			return worktreePath
+		}
+	}
+	return repoPath
+}
+
 // readRepoTrackingWithFallback queries the preferred worktree path if present
 // on disk, falling back to the repository root path otherwise.
 func readRepoTrackingWithFallback(ctx context.Context, target trackingTarget) (repoTracking, error) {
-	queryPath := target.repoPath
-	if target.worktreePath != "" && target.worktreePath != target.repoPath {
-		if info, err := os.Stat(target.worktreePath); err == nil && info.IsDir() {
-			queryPath = target.worktreePath
+	return readRepoTracking(ctx, resolveWorktreePath(target.repoPath, target.worktreePath))
+}
+
+// cancelFetches stops any in-flight sidebar fetch operations.
+func (s *settings) cancelFetches() {
+	s.fetchVersion++
+	if s.fetchCancel != nil {
+		s.fetchCancel()
+		s.fetchCancel = nil
+	}
+	s.fetchRootCtx = nil
+	s.fetchActive = 0
+}
+
+// fetchContext returns the shared cancellable context for the current fetch
+// generation so repeated sidebar fetches never chain cancel closures.
+func (s *settings) fetchContext() context.Context {
+	if s.fetchRootCtx == nil {
+		s.fetchRootCtx, s.fetchCancel = context.WithCancel(context.Background())
+	}
+	return s.fetchRootCtx
+}
+
+// fetchRepo runs `git -C <path> fetch --all --prune` with a clean non-interactive
+// Git environment.
+func fetchRepo(ctx context.Context, path string) error {
+	cmdCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, "git", "-C", path, "fetch", "--all", "--prune")
+	cmd.Env = append(gitEnv(), "GIT_TERMINAL_PROMPT=0")
+	hideConsole(cmd)
+	out, err := cmd.CombinedOutput()
+	if cmdCtx.Err() != nil {
+		return cmdCtx.Err()
+	}
+	if err != nil {
+		if msg := strings.TrimSpace(string(out)); msg != "" {
+			return fmt.Errorf("%s", msg)
+		}
+		return err
+	}
+	return nil
+}
+
+// fetchProject fetches all remotes for a single sidebar repository off the
+// engine, shows an error toast on failure, and refreshes its tracking counts.
+func (s *settings) fetchProject(node *projectNode) {
+	if node == nil || !node.Repository || node.Missing {
+		return
+	}
+	repoPath := node.Path
+	target := trackingTarget{
+		repoPath:     repoPath,
+		worktreePath: s.state.SelectedWorktrees[repoPath],
+	}
+	version := s.fetchVersion
+	ctx := s.fetchContext()
+	s.fetchActive++
+	post := s.poster()
+	go func() {
+		err := fetchRepo(ctx, resolveWorktreePath(target.repoPath, target.worktreePath))
+		canceled := ctx.Err() != nil
+		post(func() {
+			if s.fetchVersion != version {
+				return
+			}
+			if s.fetchActive > 0 {
+				s.fetchActive--
+			}
+			if canceled {
+				return
+			}
+			if err != nil {
+				s.showToast(ui.ToastContent{
+					ID:          "fetch-project:" + repoPath,
+					Type:        ui.ToastError,
+					Title:       fmt.Sprintf(s.text("抓取 %s 失败"), projectName(repoPath)),
+					Description: err.Error(),
+				})
+				return
+			}
+			s.refreshSingleProjectTracking(repoPath)
+			if s.selectedProject != nil && s.selectedProject.Path == repoPath && s.repo.view != nil && s.repo.view.Path() != "" {
+				s.repo.view.Reload()
+			}
+		})
+	}()
+}
+
+// fetchGroup fetches all non-missing repositories in a sidebar group using a
+// bounded worker pool off the engine, refreshing each repository's tracking
+// counts as it completes.
+func (s *settings) fetchGroup(groupID string) {
+	repos := s.groupFetchableProjects(groupID)
+	if len(repos) == 0 {
+		return
+	}
+	targets := make([]trackingTarget, len(repos))
+	for i, node := range repos {
+		targets[i] = trackingTarget{
+			repoPath:     node.Path,
+			worktreePath: s.state.SelectedWorktrees[node.Path],
 		}
 	}
-	return readRepoTracking(ctx, queryPath)
+	version := s.fetchVersion
+	ctx := s.fetchContext()
+	s.fetchActive++
+	post := s.poster()
+	go func() {
+		jobs := make(chan trackingTarget, len(targets))
+		for _, target := range targets {
+			jobs <- target
+		}
+		close(jobs)
+
+		var mu sync.Mutex
+		var failedNames []string
+		var firstErr error
+
+		workers := min(trackingWorkers, len(targets))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for target := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					err := fetchRepo(ctx, resolveWorktreePath(target.repoPath, target.worktreePath))
+					if ctx.Err() != nil {
+						return
+					}
+					if err != nil {
+						mu.Lock()
+						failedNames = append(failedNames, projectName(target.repoPath))
+						if firstErr == nil {
+							firstErr = err
+						}
+						mu.Unlock()
+						continue
+					}
+					repoPath := target.repoPath
+					post(func() {
+						if s.fetchVersion != version {
+							return
+						}
+						s.refreshSingleProjectTracking(repoPath)
+						if s.selectedProject != nil && s.selectedProject.Path == repoPath && s.repo.view != nil && s.repo.view.Path() != "" {
+							s.repo.view.Reload()
+						}
+					})
+				}
+			}()
+		}
+		wg.Wait()
+		canceled := ctx.Err() != nil
+		post(func() {
+			if s.fetchVersion != version {
+				return
+			}
+			if s.fetchActive > 0 {
+				s.fetchActive--
+			}
+			if canceled || len(failedNames) == 0 {
+				return
+			}
+			sort.Strings(failedNames)
+			desc := strings.Join(failedNames, ", ")
+			if firstErr != nil {
+				desc += ": " + firstErr.Error()
+			}
+			s.showToast(ui.ToastContent{
+				ID:          "fetch-group:" + groupID,
+				Type:        ui.ToastError,
+				Title:       s.text("抓取分组失败"),
+				Description: desc,
+			})
+		})
+	}()
 }
 
 // cancelTracking stops any in-flight sidebar tracking queries.
@@ -130,26 +426,18 @@ func (s *settings) cancelTracking() {
 		s.trackingCancel()
 		s.trackingCancel = nil
 	}
+	s.trackingRootCtx = nil
 	s.trackingActive = 0
 }
 
 // trackingContext returns a shared cancellable context for the current
 // tracking generation so cancelTracking cancels both full sweeps and
-// single-repo refreshes.
+// single-repo refreshes without chaining cancel closures.
 func (s *settings) trackingContext() context.Context {
-	if s.trackingCancel == nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		s.trackingCancel = cancel
-		return ctx
+	if s.trackingRootCtx == nil {
+		s.trackingRootCtx, s.trackingCancel = context.WithCancel(context.Background())
 	}
-	// Derive from a fresh cancellable context chained to a new cancel func.
-	prevCancel := s.trackingCancel
-	ctx, cancel := context.WithCancel(context.Background())
-	s.trackingCancel = func() {
-		prevCancel()
-		cancel()
-	}
-	return ctx
+	return s.trackingRootCtx
 }
 
 // visibleTrackingTargets lists every visible non-removed, non-bare, non-missing

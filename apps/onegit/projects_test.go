@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 	"time"
 
@@ -168,8 +169,9 @@ func TestProjectContextMenu(t *testing.T) {
 	}
 
 	app.RightClick("id:project:" + group)
-	if menu := popupLabels(app); len(menu) != 1 || menu[0] != "Open Folder" {
-		t.Fatalf("folder menu: %q", menu)
+	wantFolderMenu := []string{"Open Folder", "-", "Copy Path", "-", "Clone Here…", "Initialize Here…"}
+	if menu := popupLabels(app); !slices.Equal(menu, wantFolderMenu) {
+		t.Fatalf("folder menu: got %q, want %q", menu, wantFolderMenu)
 	}
 	app.ChoosePopup("Open Folder")
 	if len(opened) != 1 || opened[0] != group {
@@ -177,9 +179,9 @@ func TestProjectContextMenu(t *testing.T) {
 	}
 
 	app.RightClick("id:project:" + alpha)
-	menu := popupLabels(app)
-	if len(menu) != 9 || menu[0] != "Open Folder" || menu[1] != "-" || menu[2] != "Pin Project" || menu[3] != "Move to Group" || menu[4] != "-" || menu[5] != "Choose Icon…" || menu[6] != "Choose Emoji…" || menu[7] != "-" || menu[8] != "Remove Project" {
-		t.Fatalf("project menu: %q", menu)
+	wantRepoMenu := []string{"Fetch", "Refresh Status", "-", "Open in File Manager", "Copy Path", "-", "Pin", "Move to Group", "Icon", "-", "Remove Project"}
+	if menu := popupLabels(app); !slices.Equal(menu, wantRepoMenu) {
+		t.Fatalf("project menu: got %q, want %q", menu, wantRepoMenu)
 	}
 	app.ChoosePopup("Remove Project")
 	waitFor(t, app, settled)
@@ -295,7 +297,7 @@ func TestProjectIcon(t *testing.T) {
 	choose := func() {
 		t.Helper()
 		app.RightClick("id:project:" + repo.Path)
-		app.ChoosePopup("Choose Icon…")
+		app.ChoosePopup("Icon", "Choose Image…")
 		waitFor(t, app, func() bool { return !s.choosingIcon })
 		if o := asked[len(asked)-1]; o.Start != repo.Path || o.Multiple || len(o.Types) == 0 {
 			t.Fatalf("picker options: %+v", o)
@@ -331,7 +333,7 @@ func TestProjectIcon(t *testing.T) {
 	waitFor(t, app, func() bool { return s.projectIcons[logo] != nil })
 
 	app.RightClick("id:project:" + repo.Path)
-	app.ChoosePopup("Reset Icon")
+	app.ChoosePopup("Icon", "Reset Icon")
 	if repo.Icon != "" || s.projectImage(repo) != nil {
 		t.Fatal("icon was not reset")
 	}

@@ -34,6 +34,7 @@ type prsDialog struct {
 	title        string
 	body         string
 	baseBranch   string
+	headBranch   string
 	draft        bool
 	createErr    string
 }
@@ -63,6 +64,48 @@ func (v *View) defaultHostingRemote() (string, hosting.RepoRef, bool) {
 	return remote, repo, true
 }
 
+// hostingRepoForURL parses rawURL and returns its RepoRef when it belongs to
+// a recognized hosting provider (GitHub, GitLab, Bitbucket, Azure DevOps).
+func hostingRepoForURL(rawURL string) (hosting.RepoRef, bool) {
+	if rawURL == "" {
+		return hosting.RepoRef{}, false
+	}
+	repo, ok := hosting.ParseRemoteURL(rawURL)
+	if !ok || !repo.Provider.Valid() || repo.HomeURL() == "" {
+		return hosting.RepoRef{}, false
+	}
+	return repo, true
+}
+
+// hostingRepoForRemote returns the recognized hosting.RepoRef for remote.
+func (v *View) hostingRepoForRemote(remote string) (hosting.RepoRef, bool) {
+	return hostingRepoForURL(v.repo.remoteURLs[remote])
+}
+
+// defaultValidHostingRemote returns the default or tracked remote when it
+// belongs to a recognized hosting provider.
+func (v *View) defaultValidHostingRemote() (string, hosting.RepoRef, bool) {
+	remote, repo, ok := v.defaultHostingRemote()
+	if !ok || !repo.Provider.Valid() || repo.HomeURL() == "" {
+		return "", hosting.RepoRef{}, false
+	}
+	return remote, repo, true
+}
+
+// viewOnProviderLabel returns "View on <Provider>" / "在 <Provider> 上查看".
+func (v *View) viewOnProviderLabel(repo hosting.RepoRef) string {
+	return v.textf("view_on_provider", map[string]any{"Provider": repo.Provider.DisplayName()})
+}
+
+// createPRLabel returns "Create Merge Request…" for GitLab and
+// "Create Pull Request…" for other providers.
+func (v *View) createPRLabel(repo hosting.RepoRef) string {
+	if repo.Provider == hosting.ProviderGitLab {
+		return v.text("mr_create_btn")
+	}
+	return v.text("pr_create_btn")
+}
+
 // openPRsDialog opens the Pull Requests dialog and fetches open PRs off-engine.
 func (v *View) openPRsDialog() {
 	if !v.available() {
@@ -72,6 +115,19 @@ func (v *View) openPRsDialog() {
 	if !ok {
 		return
 	}
+	v.openPRsDialogFor(remote, repo, false, "")
+}
+
+// openCreatePRDialog opens the Pull Requests dialog directly in creation mode
+// for remote and headBranch.
+func (v *View) openCreatePRDialog(remote string, repo hosting.RepoRef, headBranch string) {
+	if !v.available() {
+		return
+	}
+	v.openPRsDialogFor(remote, repo, true, headBranch)
+}
+
+func (v *View) openPRsDialogFor(remote string, repo hosting.RepoRef, creating bool, headBranch string) {
 	base := "main"
 	if hasRef(v.repo.refTrees.branches, "master") && !hasRef(v.repo.refTrees.branches, "main") {
 		base = "master"
@@ -79,7 +135,8 @@ func (v *View) openPRsDialog() {
 	v.prs.open = true
 	v.prs.remoteName = remote
 	v.prs.repo = repo
-	v.prs.creating = false
+	v.prs.creating = creating
+	v.prs.headBranch = headBranch
 	v.prs.createErr = ""
 	if v.prs.baseBranch == "" {
 		v.prs.baseBranch = base
@@ -152,11 +209,15 @@ func (v *View) prsDialogView(cx *core.Scope) core.Node {
 		v.invalidate()
 		client := v.prClient(d.repo)
 		worktree := v.path
+		headBranch := strings.TrimSpace(d.headBranch)
+		if headBranch == "" {
+			headBranch = v.tracking.Branch
+		}
 		opts := hosting.CreatePROptions{
 			Title:      title,
 			Body:       strings.TrimSpace(d.body),
 			BaseBranch: strings.TrimSpace(d.baseBranch),
-			HeadBranch: v.tracking.Branch,
+			HeadBranch: headBranch,
 			Draft:      d.draft,
 		}
 		go func() {

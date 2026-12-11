@@ -237,15 +237,89 @@ func (s *settings) submitGroupDialog() {
 	s.invalidate()
 }
 
-// groupMenu is the menu of every group heading.
-func (s *settings) groupMenu(id string) []core.MenuItem {
-	items := []core.MenuItem{{Label: s.text("新建分组…"), OnSelect: func() { s.openGroupDialog("", nil) }}}
-	if id == "" || id == ungroupedID {
-		return items
+// groupFetchableProjects lists non-missing repositories currently displayed in
+// the given sidebar group ("" for Pinned, ungroupedID for Ungrouped Projects,
+// or a user group ID).
+func (s *settings) groupFetchableProjects(id string) []*projectNode {
+	pinned, grouped, visible, extraUngrouped := sidebarProjectsWithAdded(s.projectTree, s.state.AddedProjects, s.groupIDs())
+	var repos []*projectNode
+	add := func(node *projectNode) {
+		if node != nil && node.Repository && !node.Removed && !node.Missing {
+			repos = append(repos, node)
+		}
 	}
-	return append(items, core.MenuItem{Separator: true},
-		core.MenuItem{Label: s.text("重命名分组…"), OnSelect: func() { s.openGroupDialog(id, nil) }},
-		core.MenuItem{Label: s.text("删除分组"), OnSelect: func() { s.deleteGroup(id) }})
+	switch id {
+	case "":
+		for _, node := range pinned {
+			add(node)
+		}
+	case ungroupedID:
+		for node := range visible {
+			add(node)
+		}
+		for _, node := range extraUngrouped {
+			add(node)
+		}
+		sortProjects(repos)
+	default:
+		for _, node := range grouped[id] {
+			add(node)
+		}
+	}
+	return repos
+}
+
+// hasPinnedProjects reports whether any visible repository is currently pinned.
+func (s *settings) hasPinnedProjects() bool {
+	found := false
+	s.walkAllProjects(func(node *projectNode) {
+		if node.Repository && !node.Removed && node.Pinned {
+			found = true
+		}
+	})
+	return found
+}
+
+// unpinAllProjects clears the Pinned flag on every repository in the sidebar.
+func (s *settings) unpinAllProjects() {
+	changed := false
+	s.walkAllProjects(func(node *projectNode) {
+		if node.Repository && node.Pinned {
+			node.Pinned = false
+			changed = true
+		}
+	})
+	if !changed {
+		return
+	}
+	s.saveSidebarState()
+	s.invalidate()
+}
+
+// groupMenu is the context menu of every sidebar group heading.
+func (s *settings) groupMenu(id string) []core.MenuItem {
+	fetchable := s.groupFetchableProjects(id)
+	items := []core.MenuItem{
+		{Label: s.text("新建分组…"), OnSelect: func() { s.openGroupDialog("", nil) }},
+		{Label: s.text("全部抓取"), Disabled: len(fetchable) == 0, OnSelect: func() { s.fetchGroup(id) }},
+	}
+	switch id {
+	case "":
+		if s.hasPinnedProjects() {
+			items = append(items, core.MenuItem{Separator: true},
+				core.MenuItem{Label: s.text("取消全部置顶"), OnSelect: s.unpinAllProjects})
+		}
+	case ungroupedID:
+		if s.hasRemovedProjects() {
+			items = append(items, core.MenuItem{Separator: true},
+				core.MenuItem{Label: s.text("恢复已移除的项目"), OnSelect: s.restoreRemovedProjects})
+		}
+	default:
+		items = append(items, core.MenuItem{Separator: true},
+			core.MenuItem{Label: s.text("重命名分组…"), OnSelect: func() { s.openGroupDialog(id, nil) }},
+			core.MenuItem{Label: s.text("删除分组"), OnSelect: func() { s.deleteGroup(id) }})
+	}
+	return items
 }
 
 // projectGroupMenu moves a repository between groups.

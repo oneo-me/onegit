@@ -36,6 +36,17 @@ func (v *View) GitHubPage() string {
 	return githubWebURL(v.repo.remoteURLs[remote])
 }
 
+// HostingPage returns the recognized hosting provider's display name (such as
+// "GitHub", "GitLab", "Bitbucket", or "Azure DevOps") and web home URL for the
+// tracked or default remote, or empty strings when none is recognized.
+func (v *View) HostingPage() (provider, url string) {
+	_, repo, ok := v.defaultHostingRemote()
+	if !ok || !repo.Provider.Valid() || repo.HomeURL() == "" {
+		return "", ""
+	}
+	return repo.Provider.DisplayName(), repo.HomeURL()
+}
+
 // syncingOp names the Git write running in the shown worktree, or is empty.
 func (v *View) syncingOp() string { return v.syncing[v.path] }
 
@@ -116,17 +127,26 @@ func (v *View) run(op, failed string, run func(git Git, path string) error) {
 	}
 }
 
-// actionTooltip names the branches the fetch, pull or push op moves
-// between, or is empty.
+// actionTooltip names what the fetch, pull, push or stash toolbar action does.
 func (v *View) actionTooltip(op string) string {
 	tr := v.tracking
 	switch {
 	case op == opFetch:
 		return v.text("fetch_tooltip")
+	case op == opStash:
+		return v.text("stash_tooltip")
 	case tr.Branch == "":
+		if op == opPull {
+			return v.text("pull_detached_tooltip")
+		}
+		if op == opPush {
+			return v.text("push_detached_tooltip")
+		}
 		return ""
 	case op == opPull && tr.Upstream != "":
 		return v.textf("pull_tooltip", map[string]any{"Branch": tr.Branch, "Upstream": tr.Upstream, "Count": tr.Behind})
+	case op == opPull:
+		return v.textf("pull_no_upstream_tooltip", map[string]any{"Branch": tr.Branch})
 	case op == opPush && tr.Upstream != "":
 		return v.textf("push_tooltip", map[string]any{"Branch": tr.Branch, "Upstream": tr.Upstream, "Count": tr.Ahead})
 	case op == opPush:

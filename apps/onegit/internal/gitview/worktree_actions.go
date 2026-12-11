@@ -2,6 +2,7 @@ package gitview
 
 import (
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,13 @@ func (v *View) ignoreItems(g *menuGroups, files []FileChange, dir string) {
 			Disabled: disabled,
 			OnSelect: func() { v.addToGitignore(f.Path) },
 		})
+		if base := path.Base(f.Path); base != "" && base != f.Path {
+			items = append(items, core.MenuItem{
+				Label:    v.textf("ignore_pattern", map[string]any{"Pattern": base}),
+				Disabled: disabled,
+				OnSelect: func() { v.addToGitignore(base) },
+			})
+		}
 		if ext := filepath.Ext(f.Path); ext != "" {
 			pat := "*" + ext
 			items = append(items, core.MenuItem{
@@ -107,7 +115,45 @@ func (v *View) ignoreItems(g *menuGroups, files []FileChange, dir string) {
 			OnSelect: func() { v.openIgnoreDialog(defaultPattern) },
 		},
 	)
+	if v.opts.OpenInEditor != nil || v.opts.OpenFile != nil {
+		items = append(items, core.MenuItem{
+			Label:    v.text("edit_gitignore"),
+			Disabled: disabled,
+			OnSelect: v.editGitignore,
+		})
+	}
 	g.submenu(v.text("ignore_menu"), disabled, items)
+}
+
+// editGitignore opens the repository's .gitignore in the configured editor or
+// default application, creating an empty file if it does not exist yet.
+func (v *View) editGitignore() {
+	top := v.current.changes.Top
+	if top == "" {
+		top = v.path
+	}
+	if top == "" {
+		return
+	}
+	file := filepath.Join(top, ".gitignore")
+	title := v.text("open_file_failed")
+	go func() {
+		if _, err := os.Lstat(file); os.IsNotExist(err) {
+			if err := os.WriteFile(file, nil, 0o644); err != nil {
+				v.showFileActionError(title, err)
+				return
+			}
+		}
+		if v.opts.OpenInEditor != nil {
+			v.opts.OpenInEditor(file)
+			return
+		}
+		if v.opts.OpenFile != nil {
+			if err := v.opts.OpenFile(file); err != nil {
+				v.showFileActionError(title, err)
+			}
+		}
+	}()
 }
 
 // addToGitignore appends patterns to the worktree's .gitignore and reloads.

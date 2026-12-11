@@ -16,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/oneo-me/onegit/apps/onegit/internal/launchers"
 )
 
 // scanProjects reads the parent directory's projects in the background,
@@ -468,7 +469,7 @@ func (s *settings) projectRow(cx *core.Scope, node *projectNode, depth int, visi
 			}
 			s.selectProject(node)
 		},
-		OnContextMenu: func(e core.ContextMenuEvent) { s.popup(cx, e.PagePosition, s.projectMenu(node)) },
+		OnContextMenu: func(e core.ContextMenuEvent) { s.popup(cx, e.PagePosition, s.projectMenu(cx, node)) },
 		Children:      children}
 	if node.Repository {
 		rowRef := &core.Ref{}
@@ -518,26 +519,106 @@ func (s *settings) projectRow(cx *core.Scope, node *projectNode, depth int, visi
 	return rows
 }
 
-// projectMenu is a project's menu: opening its folder, pinning it, moving it
-// between groups, its icon and removing it from the sidebar.
-func (s *settings) projectMenu(node *projectNode) []core.MenuItem {
-	items := []core.MenuItem{{Label: s.text("打开文件夹"), OnSelect: func() { s.openFolder(node.Path) }}}
+// projectHostingPage returns cached hosting metadata for node without doing
+// any I/O during menu build.
+func (s *settings) projectHostingPage(node *projectNode) (provider, webURL string) {
+	if node == nil || !node.Repository {
+		return "", ""
+	}
+	if t := s.projectTracking[node.Path]; t.HostingProvider != "" && t.HostingURL != "" {
+		return t.HostingProvider, t.HostingURL
+	}
+	if s.selectedProject == node && s.repo.view != nil {
+		if provider, page := s.repo.view.HostingPage(); provider != "" && page != "" {
+			return provider, page
+		}
+	}
+	return "", ""
+}
+
+// projectMenu is a sidebar row's context menu for both folder and repository
+// nodes. It reads only in-memory state and performs zero I/O.
+func (s *settings) projectMenu(cx *core.Scope, node *projectNode) []core.MenuItem {
+	copyPath := func() {
+		if cx != nil {
+			cx.SetClipboard(node.Path)
+		}
+	}
+	term := s.launcher(launchers.Terminal)
+	ed := s.launcher(launchers.Editor)
+
 	if !node.Repository {
+		items := []core.MenuItem{
+			{Label: s.text("打开文件夹"), Disabled: node.Missing, OnSelect: func() { s.openFolder(node.Path) }},
+		}
+		if term != nil {
+			items = append(items, core.MenuItem{Label: s.text("在终端中打开"), Disabled: node.Missing, OnSelect: func() { s.openWith(term, node.Path) }})
+		}
+		if ed != nil {
+			items = append(items, core.MenuItem{Label: s.text("在外部编辑器中打开"), Disabled: node.Missing, OnSelect: func() { s.openWith(ed, node.Path) }})
+		}
+		items = append(items,
+			core.MenuItem{Separator: true},
+			core.MenuItem{Label: s.text("复制路径"), OnSelect: copyPath},
+			core.MenuItem{Separator: true},
+			core.MenuItem{Label: s.text("在此处克隆…"), Disabled: node.Missing, OnSelect: func() { s.openCloneDialogIn(node.Path) }},
+			core.MenuItem{Label: s.text("在此处初始化…"), Disabled: node.Missing, OnSelect: func() { s.openInitDialogIn(node.Path) }},
+		)
 		return items
 	}
+
+	items := []core.MenuItem{
+		{Label: s.text("抓取"), Disabled: node.Missing, OnSelect: func() { s.fetchProject(node) }},
+		{Label: s.text("刷新状态"), Disabled: node.Missing, OnSelect: func() { s.refreshSingleProjectTracking(node.Path) }},
+		{Separator: true},
+		{Label: s.text("在文件管理器中打开"), Disabled: node.Missing, OnSelect: func() { s.openFolder(node.Path) }},
+	}
+	if term != nil {
+		items = append(items, core.MenuItem{Label: s.text("在终端中打开"), Disabled: node.Missing, OnSelect: func() { s.openWith(term, node.Path) }})
+	}
+	if ed != nil {
+		items = append(items, core.MenuItem{Label: s.text("在外部编辑器中打开"), Disabled: node.Missing, OnSelect: func() { s.openWith(ed, node.Path) }})
+	}
+	if provider, webURL := s.projectHostingPage(node); provider != "" && webURL != "" {
+		u := webURL
+		items = append(items, core.MenuItem{Label: fmt.Sprintf(s.text("在 %s 上打开"), provider), OnSelect: func() { s.openExternalURL(u) }})
+	}
+	items = append(items, core.MenuItem{Label: s.text("复制路径"), OnSelect: copyPath})
+
 	action := "置顶项目"
 	if node.Pinned {
 		action = "取消置顶"
 	}
-	items = append(items, core.MenuItem{Separator: true}, core.MenuItem{Label: s.text(action), OnSelect: func() {
-		node.Pinned = !node.Pinned
-		s.saveSidebarState()
-		s.invalidate()
-	}}, s.projectGroupMenu(node), core.MenuItem{Separator: true},
-		core.MenuItem{Label: s.text("选择图标…"), OnSelect: func() { s.chooseProjectIcon(node) }},
-		core.MenuItem{Label: s.text("选择 Emoji…"), OnSelect: func() { s.openEmojiPicker(node) }})
-	if node.Icon != "" || node.Emoji != "" {
-		items = append(items, core.MenuItem{Label: s.text("恢复默认图标"), OnSelect: func() { s.resetProjectIcon(node) }})
+	iconSubmenu := core.MenuItem{
+		Label: s.text("图标"),
+		Items: []core.MenuItem{
+			{Label: s.text("选择图片…"), OnSelect: func() { s.chooseProjectIcon(node) }},
+			{Label: s.text("选择 Emoji…"), OnSelect: func() { s.openEmojiPicker(node) }},
+			{Separator: true},
+			{Label: s.text("恢复默认图标"), Disabled: node.Icon == "" && node.Emoji == "", OnSelect: func() { s.resetProjectIcon(node) }},
+		},
+	}
+	items = append(items,
+		core.MenuItem{Separator: true},
+		core.MenuItem{Label: s.text(action), OnSelect: func() {
+			node.Pinned = !node.Pinned
+			s.saveSidebarState()
+			s.invalidate()
+		}},
+		s.projectGroupMenu(node),
+		iconSubmenu,
+	)
+	if cmds := s.enabledRepoCustomCommands(); len(cmds) > 0 {
+		sub := make([]core.MenuItem, len(cmds))
+		for i, cmd := range cmds {
+			c := cmd
+			sub[i] = core.MenuItem{
+				Label:    c.Name,
+				Shortcut: c.Shortcut,
+				OnSelect: func() { s.triggerCustomCommandForRepo(c, node.Path) },
+			}
+		}
+		items = append(items, core.MenuItem{Label: s.text("自定义命令"), Items: sub})
 	}
 	return append(items, core.MenuItem{Separator: true}, core.MenuItem{Label: s.text("移除项目"), OnSelect: func() { s.removeProject(node) }})
 }

@@ -221,11 +221,22 @@ func (v *View) areaList(cx *core.Scope, p *filePane, area Area) core.Node {
 			disabled := !v.canStage() || len(files) == 0
 			if area == AreaStaged {
 				g.item(v.text("unstage_all"), disabled, func() { v.stageFiles(area, files) })
+				g.group()
+				g.item(v.text("save_staged_patch"), disabled, func() { v.saveWorktreePatch(true, nil, "staged.patch") })
+				g.item(v.text("stash_staged_menu"), !v.canSync() || len(files) == 0, v.openStashStaged)
 			} else {
 				g.item(v.text("stage_all"), disabled, func() { v.stageFiles(area, files) })
 				g.item(v.text("discard_all"), disabled, func() { v.askDiscard(files) })
 				g.group()
+				g.item(v.text("save_unstaged_patch"), disabled, func() { v.saveWorktreePatch(false, nil, "unstaged.patch") })
+				g.item(v.text("stash_save_menu"), !v.canStash(), v.openStash)
 				g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
+			}
+			g.group()
+			g.check(v.text("view_as_flat_list"), v.state.FileListFlat, false, v.toggleFileListFlat)
+			if !v.state.FileListFlat {
+				g.item(v.text("expand_all"), false, func() { v.setFilePaneExpanded(p, area, true) })
+				g.item(v.text("collapse_all"), false, func() { v.setFilePaneExpanded(p, area, false) })
 			}
 			return g.items
 		}),
@@ -233,15 +244,38 @@ func (v *View) areaList(cx *core.Scope, p *filePane, area Area) core.Node {
 	return core.View{Style: ui.FillRest, Children: []core.Node{header, v.fileList(cx, p, area, "")}}
 }
 
-// filesMenu opens, reveals, stages, unstages, discards or stashes from a
-// row's menu the files of the chosen rows, or of the row alone when it is
-// not chosen, and copies their paths. A directory row opens its folder.
+// allUntracked reports whether every file in files is an untracked addition.
+func allUntracked(files []FileChange) bool {
+	if len(files) == 0 {
+		return false
+	}
+	for _, f := range files {
+		if f.Area != AreaUnstaged || f.Status != 'A' {
+			return false
+		}
+	}
+	return true
+}
+
+// filesMenu builds the concise Fork-ordered working-tree context menu for
+// files or a directory row.
 func (v *View) filesMenu(cx *core.Scope, p *filePane, area Area, key string) []core.MenuItem {
 	files, dir := p.chosenFiles(area, key), p.rowDir(key)
 	one := len(files) == 1 && dir == ""
 	disabled := !v.canStage() || len(files) == 0
 	g := &menuGroups{}
-	v.fileActions(g, p, files, dir)
+	// 1. Primary Git actions (Stage/Unstage, Discard/Delete, Stash, Resolve Conflict).
+	if area == AreaStaged {
+		g.shortcut(v.text("unstage_change"), "mod+shift+s", disabled, func() { v.stageFiles(area, files) })
+	} else {
+		g.shortcut(v.text("stage_change"), "mod+s", disabled, func() { v.stageFiles(area, files) })
+		discardLabel := v.text("discard_changes")
+		if allUntracked(files) {
+			discardLabel = v.textf("delete_untracked", map[string]any{"Count": len(files)})
+		}
+		g.shortcut(discardLabel, "mod+shift+d", disabled, func() { v.askDiscard(files) })
+	}
+	g.item(v.textf("stash_files", map[string]any{"Count": len(files)}), disabled, func() { v.openStashFiles(files) })
 	var conflicts []FileChange
 	for _, f := range files {
 		if f.Status == 'U' {
@@ -249,10 +283,11 @@ func (v *View) filesMenu(cx *core.Scope, p *filePane, area Area, key string) []c
 		}
 	}
 	if len(conflicts) > 0 {
-		g.group()
 		resolveItems := []core.MenuItem{
 			{Label: v.text("resolve_ours"), Disabled: !v.canStage(), OnSelect: func() { v.resolveConflicts(conflicts, ConflictOurs) }},
 			{Label: v.text("resolve_theirs"), Disabled: !v.canStage(), OnSelect: func() { v.resolveConflicts(conflicts, ConflictTheirs) }},
+			{Separator: true},
+			{Label: v.text("resolve_mark_resolved"), Disabled: !v.canStage(), OnSelect: func() { v.stageFiles(AreaUnstaged, conflicts) }},
 		}
 		if len(conflicts) == 1 {
 			c := conflicts[0]
@@ -269,25 +304,13 @@ func (v *View) filesMenu(cx *core.Scope, p *filePane, area Area, key string) []c
 		}
 		g.submenu(v.text("resolve_conflict"), !v.canStage(), resolveItems)
 	}
-	if one && v.opts.OpenExternalDiff != nil && files[0].Status != 'U' {
-		g.group()
-		g.item(v.text("open_external_diff"), false, func() { v.launchExternalDiff(p, files[0]) })
-	}
+	// 2. Open / Show in File Manager / External Editor & Diff.
 	g.group()
-	if area == AreaStaged {
-		g.shortcut(v.text("unstage_change"), "mod+shift+s", disabled, func() { v.stageFiles(area, files) })
-		if one {
-			g.item(v.text("unstage_all"), disabled, func() { v.stageFiles(area, areaFiles(p, area)) })
-		}
-	} else {
-		g.shortcut(v.text("stage_change"), "mod+s", disabled, func() { v.stageFiles(area, files) })
-		g.shortcut(v.text("discard_changes"), "mod+shift+d", disabled, func() { v.askDiscard(files) })
-		if one {
-			g.item(v.text("stage_all"), disabled, func() { v.stageFiles(area, areaFiles(p, area)) })
-		}
-	}
+	v.fileOpenActions(g, p, files, dir, false, true)
+	// 3. File History / Blame.
 	g.group()
-	g.item(v.textf("stash_files", map[string]any{"Count": len(files)}), disabled, func() { v.openStashFiles(files) })
+	v.fileHistoryActions(g, p, files, dir, false)
+	// 4. Ignore / Stop Tracking / LFS.
 	g.group()
 	v.ignoreItems(g, files, dir)
 	if tracked := trackedFiles(files); len(tracked) > 0 {
@@ -298,10 +321,13 @@ func (v *View) filesMenu(cx *core.Scope, p *filePane, area Area, key string) []c
 		g.item(v.text("lfs_lock_file"), !v.canSync(), func() { v.lfsLockFile(files[0].Path) })
 		g.item(v.text("lfs_unlock_file"), !v.canSync(), func() { v.lfsUnlockFile(files[0].Path, false) })
 	}
-	if len(files) > 0 {
+	// 5. Flat Copy Path / Copy Relative Path + Custom Commands.
+	if len(files) > 0 || dir != "" {
 		g.group()
-		v.copyFileActions(cx, g, p, files)
-		v.customFileCommandItems(g, files)
+		v.flatCopyFileActions(cx, g, p, files, dir)
+		if len(files) > 0 {
+			v.customFileCommandItems(g, files)
+		}
 	}
 	return g.items
 }

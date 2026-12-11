@@ -292,13 +292,17 @@ func cloneRepoName(raw string) string {
 }
 
 func (s *settings) openCloneDialog() {
+	s.openCloneDialogIn(s.values.ProjectParentDir)
+}
+
+func (s *settings) openCloneDialogIn(destDir string) {
 	s.commands.open = false
 	if s.cloneDialog.cancel != nil {
 		s.cloneDialog.cancel()
 	}
 	s.cloneDialog = cloneDialog{
 		open:    true,
-		destDir: s.values.ProjectParentDir,
+		destDir: destDir,
 		version: s.cloneDialog.version + 1,
 	}
 	s.invalidate()
@@ -492,7 +496,7 @@ func (s *settings) cloneDialogView(cx *core.Scope) core.Node {
 	})
 	return ui.Dialog{
 		TestID: "clone-dialog",
-		Inset:  shellInset,
+		Inset:  ui.HeaderHeight,
 		Style:  core.Style{Width: core.Pt(440), MaxWidth: core.Pct(100)},
 		Open:   func() bool { s.track(); return d.open },
 		OnOpenChange: func(open bool, _ reason) {
@@ -518,8 +522,12 @@ func (s *settings) cloneDialogView(cx *core.Scope) core.Node {
 }
 
 func (s *settings) openInitDialog() {
+	s.openInitDialogIn("")
+}
+
+func (s *settings) openInitDialogIn(dir string) {
 	s.commands.open = false
-	s.initDialog = initDialog{open: true}
+	s.initDialog = initDialog{open: true, dir: dir}
 	s.invalidate()
 }
 
@@ -635,7 +643,11 @@ func (s *settings) initDialogView(cx *core.Scope) core.Node {
 					Disabled: func() bool { s.track(); return d.running || s.choosingDirectory },
 					TestID:   "init-browse",
 					OnPress: func() {
-						s.pickDirectoryWith(core.PickDirectoriesOptions{Title: s.text("选择文件夹"), Button: s.text("选择"), Start: s.values.ProjectParentDir}, func(path string, err error) {
+						start := d.dir
+						if start == "" {
+							start = s.values.ProjectParentDir
+						}
+						s.pickDirectoryWith(core.PickDirectoriesOptions{Title: s.text("选择文件夹"), Button: s.text("选择"), Start: start}, func(path string, err error) {
 							if err != nil {
 								d.problem = err.Error()
 								return
@@ -673,7 +685,7 @@ func (s *settings) initDialogView(cx *core.Scope) core.Node {
 	})
 	return ui.Dialog{
 		TestID: "init-dialog",
-		Inset:  shellInset,
+		Inset:  ui.HeaderHeight,
 		Style:  core.Style{Width: core.Pt(420), MaxWidth: core.Pct(100)},
 		Open:   func() bool { s.track(); return d.open },
 		OnOpenChange: func(open bool, _ reason) {

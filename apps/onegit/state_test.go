@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -437,7 +438,8 @@ func TestProjectGroupsMoveReorderAndRestore(t *testing.T) {
 		t.Fatal("deleted group kept its projects")
 	}
 	app.RightClick("id:group:" + ungroupedID)
-	if menu := popupLabels(app); len(menu) != 1 || menu[0] != "New Group…" {
-		t.Fatalf("ungrouped menu: %q", menu)
+	wantUngrouped := []string{"New Group…", "Fetch All"}
+	if menu := popupLabels(app); !slices.Equal(menu, wantUngrouped) {
+		t.Fatalf("ungrouped menu: got %q, want %q", menu, wantUngrouped)
 	}
 }

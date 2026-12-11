@@ -36,7 +36,7 @@ func TestViewGroupMenus(t *testing.T) {
 	// The Branches heading creates a branch at the checked out commit and
 	// offers the stale branches.
 	app.RightClick("id:group-branches")
-	if got, want := menuLabels(app), []string{"New Branch…", "Select Stale Local Branches", "Push Multiple Branches…", "Delete Multiple Branches…", "Initialize Git Flow…", "Sort by Name", "Sort by Latest Commit Date"}; !slices.Equal(got, want) {
+	if got, want := menuLabels(app), []string{"New Branch…", "Select Stale Local Branches", "Push Multiple Branches…", "Delete Multiple Branches…", "Initialize Git Flow…", "Expand All Folders", "Collapse All Folders", "Sort by Name", "Sort by Latest Commit Date"}; !slices.Equal(got, want) {
 		t.Fatalf("branches menu %q", got)
 	}
 	app.ChoosePopup("New Branch…")
@@ -47,7 +47,7 @@ func TestViewGroupMenus(t *testing.T) {
 
 	// The Tags heading tags the checked out commit.
 	app.RightClick("id:group-tags")
-	if got, want := menuLabels(app), []string{"New Tag…", "Push Multiple Tags…", "Delete Multiple Tags…", "Sort by Name", "Sort by Latest Commit Date", "Hide Tags"}; !slices.Equal(got, want) {
+	if got, want := menuLabels(app), []string{"New Tag…", "Fetch All Tags", "Push Multiple Tags…", "Delete Multiple Tags…", "Expand All Folders", "Collapse All Folders", "Sort by Name", "Sort by Latest Commit Date", "Hide Tags"}; !slices.Equal(got, want) {
 		t.Fatalf("tags menu %q", got)
 	}
 	app.ChoosePopup("New Tag…")
@@ -95,7 +95,7 @@ func TestViewRemoteMenu(t *testing.T) {
 
 	// The heading adds a remote.
 	app.RightClick("id:group-remotes")
-	if got, want := menuLabels(app), []string{"Add New Remote…", "Sort by Name", "Sort by Latest Commit Date"}; !slices.Equal(got, want) {
+	if got, want := menuLabels(app), []string{"Fetch All Remotes", "Add New Remote…", "Expand All Folders", "Collapse All Folders", "Sort by Name", "Sort by Latest Commit Date"}; !slices.Equal(got, want) {
 		t.Fatalf("remotes menu %q", got)
 	}
 	app.ClosePopup()
@@ -105,7 +105,7 @@ func TestViewRemoteMenu(t *testing.T) {
 	// remote.
 	app.RightClick(remote)
 	menu := menuLabels(app)
-	for _, item := range []string{"Fetch 'origin'…", "Edit 'origin'…", "Delete 'origin'…", "Fetch 'origin' Automatically", "Add New Remote…", "Copy Remote Address"} {
+	for _, item := range []string{"Fetch 'origin'", "Prune 'origin'", "Edit 'origin'…", "Delete 'origin'…", "Fetch 'origin' Automatically", "Add New Remote…", "Copy"} {
 		if !slices.Contains(menu, item) {
 			t.Fatalf("%q missing from %v", item, menu)
 		}
@@ -113,7 +113,7 @@ func TestViewRemoteMenu(t *testing.T) {
 	if slices.Contains(menu, "View on GitHub") {
 		t.Fatalf("local remote on GitHub: %v", menu)
 	}
-	app.ChoosePopup("Copy Remote Address")
+	app.ChoosePopup("Copy", "Copy Remote Address")
 	if app.Clipboard != origin {
 		t.Fatalf("copied %q, want %q", app.Clipboard, origin)
 	}
@@ -135,7 +135,7 @@ func TestViewRemoteMenu(t *testing.T) {
 	git(t, seed, "commit", "-q", "--allow-empty", "-m", "fetched")
 	git(t, seed, "push", "-q", "origin", "main")
 	app.RightClick(remote)
-	app.ChoosePopup("Fetch 'origin'…")
+	app.ChoosePopup("Fetch 'origin'")
 	wait(func() bool { return ready() && v.syncingOp() == "" && v.tracking.Behind == 1 })
 
 	// Fetching automatically is remembered and fetches the remote now.

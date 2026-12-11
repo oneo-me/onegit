@@ -155,7 +155,7 @@ func TestViewPinsRefsAndComparesCommits(t *testing.T) {
 		t.Fatalf("chosen %v", keys)
 	}
 	app.RightClick(commitRow("init"))
-	app.ChoosePopup("Compare Selected Commits…")
+	app.ChoosePopup("Compare Selected Commits")
 	wait(func() bool { return v.compare.files.loaded && !v.compare.files.loading })
 	if v.section != sectionCompare {
 		t.Fatalf("section %v", v.section)
@@ -264,21 +264,28 @@ func TestViewInteractiveRebaseDialog(t *testing.T) {
 	v, app, wait := startView(t, Options{})
 	v.SetPath(repo)
 	wait(func() bool { return !v.Loading() && len(v.repo.commits) >= 3 && v.tracking.Branch == "main" })
-	app.RightClick(commitRow("init"))
-	app.ChoosePopup("Interactively Rebase 'main' to Here…")
+
+	// Rebasing 'main' to "second" starts from its parent ("init") so "second" itself is included.
+	app.RightClick(commitRow("second"))
+	app.ChoosePopup("Interactive Rebase", "Interactively Rebase 'main' to Here…")
 	wait(func() bool { return !v.interactive.loading })
-	app.WaitFor("text:Interactively Rebase main", time.Second)
+	app.WaitFor("id:interactive-rebase-dialog", time.Second)
+	app.WaitFor("text:Interactive Rebase", time.Second)
 	if !v.interactive.open || len(v.interactive.rows) != 2 {
 		t.Fatalf("dialog %+v", v.interactive)
 	}
-	// A row's menu chooses its action, and a reworded one takes its
-	// message below the list.
-	app.RightClick("id:rebase-row-0")
+	// Clicking the inline action pill chooses Reword and immediately updates
+	// the pill text and opens the message editor below.
+	app.Press("id:rebase-action-0")
 	app.ChoosePopup("Reword")
+	app.WaitFor("id:rebase-action-0 >> text:Reword", time.Second)
+	app.WaitFor("id:reword-message", time.Second)
 	app.Clear("id:reword-message")
 	app.Type("id:reword-message", "second reworded")
-	app.RightClick("id:rebase-row-1")
-	app.ChoosePopup("Drop")
+	// Quick Action Bar sets row 1 to Drop and updates its action pill immediately.
+	app.Press("id:rebase-row-1")
+	app.Press("id:rebase-quick-drop")
+	app.WaitFor("id:rebase-action-1 >> text:Drop", time.Second)
 	app.Press("id:interactive-rebase-dialog >> id:confirm")
 	wait(func() bool {
 		log, _ := v.git.Run(repo, "log", "--format=%s")

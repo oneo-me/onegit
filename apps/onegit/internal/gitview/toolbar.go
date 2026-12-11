@@ -9,128 +9,302 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// Toolbar is the view's Git actions for Onegit's title bar as raised
-// buttons with an icon and name, size tall: fetch, and the pull and push
-// dialogs followed by the commits a pull would bring and a push would send,
-// and the stash dialog. Every action runs through the view.
+// Toolbar is the view's primary Git sync actions (Fetch, Pull, Push, Stash)
+// rendered as a grounded segmented inset pill for Onegit's title bar.
 func (v *View) Toolbar(size core.Points) core.Node {
 	return core.Func(func(cx *core.Scope) core.Node {
-		v.Bind(cx)
-		tr := func() Tracking { v.track(); return v.tracking }
-		return row(6,
-			v.toolbarAction(cx, opFetch, lucide.Download, v.text("fetch"), size, nil, v.canSync, v.openFetch),
-			v.toolbarAction(cx, opPull, lucide.ArrowDownToLine, v.text("pull"), size, func() int { return tr().Behind }, v.canPull, v.openPullDialog),
-			v.toolbarAction(cx, opPush, lucide.ArrowUpFromLine, v.text("push"), size, func() int { return tr().Ahead }, v.canSync, func() { v.openPush("") }),
-			v.toolbarAction(cx, opStash, lucide.Archive, v.text("stash"), size, nil, v.canStash, v.openStash),
-			v.toolbarIconAction(cx, "activity", lucide.Activity, v.text("activity_title"), size,
-				func() bool { v.track(); return v.activity.HasRunning() },
-				func() bool { return true }, v.openActivityDialog),
-			v.toolbarToolsButton(cx, size),
-			v.toolbarIconAction(cx, "repo-settings", lucide.Settings, v.text("repo_settings_title"), size,
-				nil, v.available, v.openRepoSettings),
-		)
+		return v.ToolbarCompact(cx, nil)
 	})
 }
 
-// toolbarToolsButton is a compact raised menu button grouping Repository Tools
-// (Git Flow, Git LFS, Pull Requests, Repository Statistics).
-func (v *View) toolbarToolsButton(cx *core.Scope, size core.Points) core.Node {
+// ToolbarCompact renders ONLY the 4 primary Git sync actions (Fetch, Pull,
+// Push, Stash) inside one grounded segmented inset pill. When compact returns
+// true, action segments collapse to icon + count badge while keeping full
+// tooltips.
+func (v *View) ToolbarCompact(cx *core.Scope, compact func() bool) core.Node {
+	v.Bind(cx)
+	colors := ui.ColorsOf(cx)
+	tr := func() Tracking { v.track(); return v.tracking }
+	isCompact := func() bool { return compact != nil && compact() }
+	return core.View{
+		TestID:  "toolbar-sync-pill",
+		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+		Style: core.Style{
+			Direction:    core.Row,
+			AlignItems:   core.AlignCenter,
+			Height:       core.Pt(32),
+			Padding:      core.All(2),
+			Gap:          2,
+			CornerRadius: 10,
+			BorderWidth:  1,
+			FlexShrink:   core.NoShrink,
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Background:  colors.Inset(),
+				BorderColor: colors.Line(),
+			}
+		},
+		Children: []core.Node{
+			v.toolbarAction(cx, opFetch, lucide.Download, v.text("fetch"), nil, v.canSync, v.openFetch, isCompact),
+			v.toolbarAction(cx, opPull, lucide.ArrowDownToLine, v.text("pull"), func() int { return tr().Behind }, v.canPull, v.openPullDialog, isCompact),
+			v.toolbarAction(cx, opPush, lucide.ArrowUpFromLine, v.text("push"), func() int { return tr().Ahead }, v.canSync, func() { v.openPush("") }, isCompact),
+			v.toolbarAction(cx, opStash, lucide.Archive, v.text("stash"), nil, v.canStash, v.openStash, isCompact),
+		},
+	}
+}
+
+// ToolbarUtilities returns the quiet right-side title-bar utilities: a
+// contextual Activity indicator (shown when a Git command is running or the
+// latest command failed) and the unified Repository Actions (⋯) popup menu.
+func (v *View) ToolbarUtilities(cx *core.Scope) core.Node {
+	v.Bind(cx)
+	r := row(2,
+		v.toolbarActivityButton(cx),
+		v.toolbarToolsButton(cx),
+	)
+	r.Style.FlexShrink = core.NoShrink
+	return r
+}
+
+// toolbarActivityButton auto-surfaces in the title bar when a Git command is
+// running (14pt spinner) or when the latest command failed (muted icon + 5pt
+// danger dot); when idle it lives inside the Repository Actions menu.
+func (v *View) toolbarActivityButton(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
+	visible := func() bool {
+		v.track()
+		return v.activity.HasRunning() || v.activity.LatestFailed()
+	}
+	return core.Show{
+		When: visible,
+		Then: func(cx *core.Scope) core.Node {
+			running := core.NewMemo(cx, func() bool { v.track(); return v.activity.HasRunning() })
+			failed := core.NewMemo(cx, func() bool { v.track(); return !v.activity.HasRunning() && v.activity.LatestFailed() })
+			glyph := core.Dynamic(func(cx *core.Scope) core.Node {
+				if running.Get() {
+					return ui.Spinner{Size: 14}
+				}
+				icon := ui.Icon(lucide.Activity, 15, colors.Muted)
+				if !failed.Get() {
+					return icon
+				}
+				dot := core.View{
+					TestID: "toolbar-activity-error-dot",
+					Style: core.Style{
+						Position:     core.Absolute,
+						Top:          core.Pt(4),
+						Right:        core.Pt(4),
+						Width:        core.Pt(5),
+						Height:       core.Pt(5),
+						CornerRadius: 2.5,
+					},
+					StyleFunc: ui.Filled(colors.Danger),
+				}
+				return core.View{
+					Style: core.Style{
+						Width:          core.Pt(28),
+						Height:         core.Pt(28),
+						AlignItems:     core.AlignCenter,
+						JustifyContent: core.JustifyCenter,
+					},
+					Children: []core.Node{icon, dot},
+				}
+			})
+			tip := func() string {
+				v.track()
+				if v.activity.HasRunning() {
+					return v.text("activity_running_tooltip")
+				}
+				if v.activity.LatestFailed() {
+					return v.text("activity_failed_tooltip")
+				}
+				return v.text("activity_title")
+			}
+			button := base.Button{
+				LabelFunc: tip,
+				TestID:    "toolbar-activity",
+				Desktop:   core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+				OnPress:   func(core.PressEvent) { v.openActivityDialog() },
+				Style: core.Style{
+					Width:          core.Pt(28),
+					Height:         core.Pt(28),
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifyCenter,
+					CornerRadius:   8,
+					FlexShrink:     core.NoShrink,
+					Disabled:       ui.Dimmed(),
+				},
+				StyleFunc: func() core.Style {
+					return core.Style{
+						Hover:        &core.Style{Background: ui.Alpha(colors.Text(), 0.08)},
+						Active:       &core.Style{Background: ui.Alpha(colors.Text(), 0.14)},
+						FocusVisible: ui.FocusRing(cx, -2),
+					}
+				},
+				Children: []core.Node{glyph},
+			}
+			return ui.Tooltip{TextFunc: tip, Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
+		},
+	}
+}
+
+// toolbarToolsButton is a quiet ghost menu button (⋯) grouping Repository
+// Actions, Custom Commands, Activity Log, and Repository Settings in a native
+// popup menu.
+func (v *View) toolbarToolsButton(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
 	disabled := v.is(func() bool { return !v.available() })
-	button := base.Button{Label: v.text("repo_tools_title"), TestID: "toolbar-tools", Disabled: disabled,
+	button := base.Button{
+		Label:    v.text("repo_actions_title"),
+		TestID:   "toolbar-tools",
+		Disabled: disabled,
+		Desktop:  core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 		OnPress: func(e core.PressEvent) {
 			if !v.available() {
 				return
 			}
-			g := &menuGroups{}
-			gfLabel := v.text("gitflow_menu")
-			if !v.repo.gitFlowInit {
-				gfLabel = v.text("gitflow_init_menu")
-			}
-			g.item(gfLabel, !v.canSync(), v.openGitFlow)
-			g.item(v.text("lfs_menu"), false, v.openLFSDialog)
-			_, _, hasHost := v.defaultHostingRemote()
-			g.item(v.text("prs_menu"), !hasHost, v.openPRsDialog)
-			g.group()
-			g.item(v.text("stats_menu"), false, v.openStatsDialog)
-			v.popup(cx, e.PagePosition, g.items)
+			v.popup(cx, e.PagePosition, v.repoActionsMenu())
 		},
-		Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-			CornerRadius: size / 2, BorderWidth: 1, FlexShrink: core.NoShrink, Disabled: &core.Style{Opacity: core.Alpha(0.45)}},
-		StyleFunc: func() core.Style { return raisedFace(cx) },
-		Children:  []core.Node{ui.Icon(lucide.Wrench, 15, colors.Text)}}
-	return ui.Tooltip{Text: v.text("repo_tools_title"), Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
+		Style: core.Style{
+			Width:          core.Pt(28),
+			Height:         core.Pt(28),
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+			CornerRadius:   8,
+			FlexShrink:     core.NoShrink,
+			Disabled:       ui.Dimmed(),
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{
+				Hover:        &core.Style{Background: ui.Alpha(colors.Text(), 0.08)},
+				Active:       &core.Style{Background: ui.Alpha(colors.Text(), 0.14)},
+				FocusVisible: ui.FocusRing(cx, -2),
+			}
+		},
+		Children: []core.Node{ui.Icon(lucide.Ellipsis, 15, colors.Muted)},
+	}
+	return ui.Tooltip{Text: v.text("repo_actions_title"), Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
 }
 
-// toolbarIconAction is a compact circular raised icon button in the toolbar.
-func (v *View) toolbarIconAction(cx *core.Scope, id string, icon func() *core.SVG, label string, size core.Points,
-	busy func() bool, can func() bool, action func()) core.Node {
-	colors := ui.ColorsOf(cx)
-	running := core.NewMemo(cx, func() bool { return busy != nil && busy() })
-	glyph := core.Dynamic(func(cx *core.Scope) core.Node {
-		if running.Get() {
-			return spinner(15)
-		}
-		return ui.Icon(icon, 15, colors.Text)
+// repoActionsMenu builds the unified Repository Actions popup menu.
+func (v *View) repoActionsMenu() []core.MenuItem {
+	g := &menuGroups{}
+	gfLabel := v.text("gitflow_menu")
+	if !v.repo.gitFlowInit {
+		gfLabel = v.text("gitflow_init_menu")
+	}
+	g.item(gfLabel, !v.canSync(), v.openGitFlow)
+	g.item(v.text("lfs_menu"), false, v.openLFSDialog)
+	_, _, hasHost := v.defaultHostingRemote()
+	g.item(v.text("prs_menu"), !hasHost, v.openPRsDialog)
+	g.item(v.text("stats_menu"), false, v.openStatsDialog)
+	if v.repo.operation.Kind == OperationBisect || v.repo.bisect.Active {
+		g.item(v.text("bisect_reset_menu"), !v.canSync(), v.bisectReset)
+	} else {
+		g.item(v.text("bisect_start_menu"), !v.canSync() || v.repo.head == "", func() {
+			target := v.repo.head
+			if v.section == sectionCommits && v.history.selected != "" {
+				target = v.history.selected
+			}
+			v.startBisect(target)
+		})
+	}
+	v.customCommandItems(g, []string{"repository"}, CustomCommandContext{
+		WorktreePath: v.path,
+		Branch:       v.tracking.Branch,
 	})
-	disabled := v.is(func() bool { return can != nil && !can() })
-	button := base.Button{Label: label, TestID: "toolbar-" + id, Disabled: disabled,
-		OnPress: func(core.PressEvent) {
-			if can == nil || can() {
-				action()
-			}
-		},
-		Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-			CornerRadius: size / 2, BorderWidth: 1, FlexShrink: core.NoShrink, Disabled: &core.Style{Opacity: core.Alpha(0.45)}},
-		StyleFunc: func() core.Style { return raisedFace(cx) },
-		Children:  []core.Node{glyph}}
-	return ui.Tooltip{Text: label, Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
+	g.group()
+	g.item(v.text("activity_menu"), false, v.openActivityDialog)
+	g.item(v.text("repo_settings_menu"), !v.available(), v.openRepoSettings)
+	return g.items
 }
 
-// toolbarAction is the toolbar button for op: a raised capsule with its
-// icon, label and, when count is set, the commits it moves in the muted
-// color. A running action shows a spinner in place of its icon.
-func (v *View) toolbarAction(cx *core.Scope, op string, icon func() *core.SVG, label string, size core.Points, count func() int, can func() bool, action func()) core.Node {
+// toolbarAction is an inner segment of the primary Git sync pill: transparent
+// at rest, lifted on hover in both Light and Dark themes, showing a 14pt
+// spinner while running and a compact accent count chip when count > 0.
+func (v *View) toolbarAction(cx *core.Scope, op string, icon func() *core.SVG, label string, count func() int, can func() bool, action func(), compact func() bool) core.Node {
 	colors := ui.ColorsOf(cx)
+	tints := ui.TintsOf(cx)
 	running := core.NewMemo(cx, func() bool { v.track(); return v.syncingOp() == op })
 	glyph := core.Dynamic(func(cx *core.Scope) core.Node {
 		if running.Get() {
-			return spinner(16)
+			return ui.Spinner{Size: 14}
 		}
-		return ui.Icon(icon, 16, colors.Text)
+		return ui.Icon(icon, 15, colors.Text)
 	})
-	children := []core.Node{glyph, line(label, 13, ui.Regular, colors.Text)}
+	children := []core.Node{
+		glyph,
+		core.Show{
+			When: func() bool { return compact == nil || !compact() },
+			Then: func(cx *core.Scope) core.Node {
+				return line(label, 12.5, ui.Medium, colors.Text)
+			},
+		},
+	}
 	if count != nil {
-		children = append(children, core.Show{When: func() bool { return count() > 0 }, Then: func(cx *core.Scope) core.Node {
-			return core.Text{ContentFunc: func() string { return strconv.Itoa(count()) }, MaxLines: 1,
-				Style: core.Style{FontSize: 13, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)}
-		}})
+		children = append(children, core.Show{
+			When: func() bool { return count() > 0 },
+			Then: func(cx *core.Scope) core.Node {
+				chipText := core.Text{
+					ContentFunc: func() string { return strconv.Itoa(count()) },
+					MaxLines:    1,
+					Style: core.Style{
+						FontSize:    11,
+						FontWeight:  ui.Medium,
+						FontVariant: core.FontTabularNums,
+						FlexShrink:  core.NoShrink,
+					},
+					StyleFunc: ui.Colored(colors.Accent),
+				}
+				return core.View{
+					Style: core.Style{
+						Padding:      core.Symmetric(1, 5),
+						CornerRadius: 6,
+						FlexShrink:   core.NoShrink,
+					},
+					StyleFunc: ui.Filled(tints.Accent),
+					Children:  []core.Node{chipText},
+				}
+			},
+		})
 	}
 	disabled := v.is(func() bool { return !can() })
-	button := base.Button{Label: label, TestID: "toolbar-" + op, Disabled: disabled,
+	button := base.Button{
+		Label:    label,
+		TestID:   "toolbar-" + op,
+		Disabled: disabled,
+		Desktop:  core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 		OnPress: func(core.PressEvent) {
 			if can() {
 				action()
 			}
 		},
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Height: core.Pt(size), Padding: core.Symmetric(0, 12),
-			CornerRadius: size / 2, BorderWidth: 1, FlexShrink: core.NoShrink, Disabled: &core.Style{Opacity: core.Alpha(0.45)}},
-		StyleFunc: func() core.Style { return raisedFace(cx) },
-		Children:  children}
+		Style: core.Style{
+			Direction:      core.Row,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifyCenter,
+			Gap:            5,
+			Height:         core.Pt(26),
+			CornerRadius:   7,
+			FlexShrink:     core.NoShrink,
+			Disabled:       &core.Style{Opacity: core.Alpha(0.4), Cursor: core.CursorDefault},
+		},
+		StyleFunc: func() core.Style {
+			pad := core.Symmetric(0, 10)
+			if compact != nil && compact() {
+				pad = core.Symmetric(0, 7)
+			}
+			return core.Style{
+				Padding:      pad,
+				Color:        colors.Text(),
+				Hover:        &core.Style{Background: colors.Raised(), Shadows: ui.FinOf(cx).Raised().Shadows},
+				Active:       &core.Style{Background: colors.Pressed()},
+				FocusVisible: ui.FocusRing(cx, -1),
+			}
+		},
+		Children: children,
+	}
 	tip := func() string { v.track(); return v.actionTooltip(op) }
 	return ui.Tooltip{TextFunc: tip, Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
-}
-
-// raisedFace is a raised toolbar control's look: the surface
-// over a hairline, lifted by a faint shadow, darker under the pointer and
-// held down.
-func raisedFace(cx *core.Scope) core.Style {
-	p := cx.Palette()
-	face, hover, pressed, shadow := p.Surface, p.SurfaceHover, p.SurfacePressed, core.RGBA(0x000000, 0.14)
-	if cx.Dark() {
-		face, hover, shadow = p.SurfaceHover, p.SurfaceHover, core.RGBA(0x000000, 0.4)
-	}
-	return core.Style{Background: face, BorderColor: ui.Alpha(p.Border, 0.8), Color: p.Text,
-		Shadows: []core.BoxShadow{ui.Shadow(0, 1, 2, 0, ui.Alpha(shadow, 0.5))},
-		Hover:   &core.Style{Background: hover}, Active: &core.Style{Background: pressed}}
 }

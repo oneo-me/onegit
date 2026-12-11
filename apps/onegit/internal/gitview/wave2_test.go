@@ -103,9 +103,17 @@ func TestBisectWorkflowAndBanner(t *testing.T) {
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.repo.loaded }
 	wait(func() bool { return ready() && len(v.repo.commits) == 4 })
 
-	// Start Bisect (Mark as Bad) on latest commit c4.
+	// Before bisect starts, commit context menu hides Bisect to stay uncluttered.
 	app.RightClick(commitRow("c4"))
-	app.ChoosePopup("Start Bisect (Mark as Bad)")
+	if _, ok := popupItem(app.PopupMenu, "Bisect"); ok {
+		t.Fatalf("inactive bisect should be hidden from commit menu: %v", menuLabels(app))
+	}
+	app.ClosePopup()
+
+	// Start Bisect via Repository Tools (⋯) menu on selected commit c4.
+	app.Press(commitRow("c4"))
+	app.Press("id:toolbar-tools")
+	app.ChoosePopup("Start Bisect…")
 	wait(func() bool { return ready() && v.repo.operation.Kind == OperationBisect && v.repo.bisect.Active })
 	app.WaitFor("id:bisect-banner", time.Second)
 	app.WaitFor("id:bisect-good", time.Second)
@@ -116,7 +124,7 @@ func TestBisectWorkflowAndBanner(t *testing.T) {
 
 	// Mark oldest commit "init" as Good via commit menu -> bisect picks middle commit.
 	app.RightClick(commitRow("init"))
-	app.ChoosePopup("Bisect: Mark as Good")
+	app.ChoosePopup("Bisect", "Bisect: Mark as Good")
 	wait(func() bool { return ready() && len(v.repo.bisect.Good) == 1 })
 	app.WaitFor("id:bisect-pill-good", time.Second)
 
@@ -180,7 +188,8 @@ func TestActivityLogAndDialog(t *testing.T) {
 	if entries := v.activity.Entries(); len(entries) == 0 {
 		t.Fatal("expected at least 1 activity log entry")
 	}
-	app.Press("id:toolbar-activity")
+	app.Press("id:toolbar-tools")
+	app.ChoosePopup("Activity Log…")
 	app.WaitFor("id:activity-dialog", time.Second)
 	app.WaitFor("id:activity-output", time.Second)
 	app.Press("id:activity-clear")
@@ -207,8 +216,9 @@ func TestRepoSettingsAndIssueTrackerLinks(t *testing.T) {
 	ready := func() bool { return !v.Loading() && v.syncingOp() == "" && v.repo.loaded }
 	wait(func() bool { return ready() && len(v.repo.commits) == 2 })
 
-	// Open Repository Settings dialog via toolbar icon button.
-	app.Press("id:toolbar-repo-settings")
+	// Open Repository Settings dialog via unified Repository Actions menu.
+	app.Press("id:toolbar-tools")
+	app.ChoosePopup("Repository Settings…")
 	app.WaitFor("id:repo-settings-dialog", time.Second)
 	wait(func() bool { return v.repoSettings.open && !v.repoSettings.loading })
 

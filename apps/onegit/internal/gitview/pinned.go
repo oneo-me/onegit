@@ -108,6 +108,26 @@ func (v *View) togglePinned(group, name string) {
 	v.invalidate()
 }
 
+// clearPinned unpins every ref for the current repository.
+func (v *View) clearPinned() {
+	root := v.pinnedRoot()
+	if root == "" || len(v.state.Pinned[root]) == 0 {
+		return
+	}
+	pinned := map[string][]string{}
+	for r, list := range v.state.Pinned {
+		if r != root {
+			pinned[r] = list
+		}
+	}
+	if len(pinned) == 0 {
+		pinned = nil
+	}
+	v.state.Pinned = pinned
+	v.saveState()
+	v.invalidate()
+}
+
 // pinnedRows lists the pinned refs, filtered by query. A pinned ref acts as
 // its refs pane row does: clicking selects its commit and double-clicking
 // checks it out.
