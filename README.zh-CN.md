@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/Icon.png" alt="Onegit" width="128">
+  <img src="apps/onegit/assets/Icon.png" alt="Onegit" width="128">
 </p>
 
 <h1 align="center">Onegit</h1>
@@ -53,24 +53,24 @@ Onegit 尚未发布，请按[开发](#开发)从源码构建。运行时需能�
 
 ```sh
 GOWORK=off go mod download
-GOWORK=off go tool nsgo dev
+GOWORK=off go tool nsgo dev apps/onegit
 ```
 
-`go tool nsgo dev` 运行 Onegit，代码修改后自动重新加载。
+`go tool nsgo dev apps/onegit` 运行 Onegit，代码修改后自动重新加载。
 
 格式检查、检查、测试与构建：
 
 ```sh
 gofmt -l .
-GOWORK=off go tool nsgo check
+GOWORK=off go tool nsgo check apps/onegit
 GOWORK=off go tool nsgo test
 GOWORK=off go test -race ./...
-GOWORK=off go tool nsgo build
+GOWORK=off go tool nsgo build apps/onegit
 ```
 
 测试均为无界面运行，不会打开窗口或原生对话框。目录、图标与保存选择器、各界面外观、打包与应用图标需人工检查。
 
-`go tool nsgo build` 构建 [nsgo.yaml](nsgo.yaml) 列出的全部目标：Apple 芯片与 Intel 的 macOS，以及 x64 与 Arm64 的 Windows 和 Linux。安装包写入 `dist/releases`：磁盘映像、Windows 安装程序、Debian 与 Arch 包及 AppImage。Windows 安装程序需要 NSIS（`brew install makensis`）。
+`go tool nsgo build apps/onegit` 构建 [apps/onegit/nsgo.yaml](apps/onegit/nsgo.yaml) 列出的全部目标：Apple 芯片与 Intel 的 macOS，以及 x64 与 Arm64 的 Windows 和 Linux。安装包写入 `apps/onegit/dist/releases`：磁盘映像、Windows 安装程序、Debian 与 Arch 包及 AppImage。Windows 安装程序需要 NSIS（`brew install makensis`）。
 
 修改代码前先阅读 [ARCHITECTURE.md](ARCHITECTURE.md)，协作规则见 [AGENTS.md](AGENTS.md)。用户可感知的变化记录在 [CHANGELOG.md](CHANGELOG.md)。
 

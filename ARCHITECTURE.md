@@ -10,17 +10,17 @@ Components hold Onegit's state in plain Go values and a change counter: what cha
 
 | Path | Responsibility |
 | --- | --- |
-| `main.go` | NSGo startup and the main window's options |
-| `settings*.go` | Settings dialog, preferences file, theme, language and the app menu |
-| `localization.go` | UI strings keyed by their Chinese text, with English translations |
-| `commands.go` | Command palette data and actions |
-| `projects*.go`, `groups.go`, `state.go` | Project scan, sidebar tree, pinning, groups, removal and persisted sidebar and window state |
-| `worktrees*.go` | Worktree listing and the shown worktree |
-| `repository_ui.go`, `launchers_ui.go` | Window root, repository page and its title bar, with its launchers and their settings |
-| `gitview/` | Reusable Git view: toolbar, refs pane, changes, commit graph, details, dialogs and Git CLI layer |
-| `launchers/` | File managers, terminals and development tools: catalog, detection and opening a directory |
-| `assets/` | App icon: an Icon Composer project for Apple platforms, a PNG for others |
-| `nsgo.yaml` | Name, identifier, icons and packaging targets; output goes to `dist/` |
+| `apps/onegit/main.go` | NSGo startup and the main window's options |
+| `apps/onegit/settings*.go` | Settings dialog, preferences file, theme, language and the app menu |
+| `apps/onegit/localization.go` | UI strings keyed by their Chinese text, with English translations |
+| `apps/onegit/commands.go` | Command palette data and actions |
+| `apps/onegit/projects*.go`, `groups.go`, `state.go` | Project scan, sidebar tree, pinning, groups, removal and persisted sidebar and window state |
+| `apps/onegit/worktrees*.go` | Worktree listing and the shown worktree |
+| `apps/onegit/repository_ui.go`, `launchers_ui.go` | Window root, repository page and its title bar, with its launchers and their settings |
+| `apps/onegit/internal/gitview/` | Internal Git view: toolbar, refs pane, changes, commit graph, details, dialogs and Git CLI layer |
+| `apps/onegit/internal/launchers/` | File managers, terminals and development tools: catalog, detection and opening a directory |
+| `apps/onegit/assets/` | App icon: an Icon Composer project for Apple platforms, a PNG for others |
+| `apps/onegit/nsgo.yaml` | Name, identifier, icons and packaging targets; output goes to `apps/onegit/dist/` |
 
 ## Boundaries
 
@@ -58,7 +58,7 @@ Configuration lives in `~/.onegit/config.yaml` and UI state in `~/.onegit/state.
 
 ## Verification
 
-`go tool nsgo test` covers settings and persistence, project detection, scan cancellation and cache merging, sidebar menus, project groups and removal, legacy import, worktree switching, and the Git view's reads, graph layout, ref filtering, inserted rows and actions. It also covers conflict resolution and stopped operations, draft commits, reflog, pinned refs, comparisons, file history, blame, history search, interactive rebase and bulk ref actions. Tests use real temporary Git repositories and drive the UI headlessly with `nsgotest`, choosing native popup menus as a user does.
+`go tool nsgo test` covers settings and persistence, project detection, scan cancellation and cache merging, sidebar menus, project groups and removal, legacy import, worktree switching, and the Git view's reads, graph layout, inserted rows and actions. It also covers conflict resolution and stopped operations, draft commits, reflog, pinned refs, comparisons, file history, blame, history search, interactive rebase and bulk ref actions. Tests use real temporary Git repositories and drive the UI headlessly with `nsgotest`, choosing native popup menus as a user does.
 
 Review these manually: the native directory, icon and save pickers, the look of each screen, and packaging and the app icon on each platform.
 
@@ -68,4 +68,4 @@ Review these manually: the native directory, icon and save pickers, the look of 
 | --- | --- |
 | [Project discovery](docs/architecture/project-discovery.md) | Changing scanning, the sidebar tree, pinning, groups or the project cache |
 | [Repository page](docs/architecture/repository-page.md) | Changing worktree switching, the title bar actions or how Onegit configures the Git view |
-| [Git view](docs/architecture/git-view.md) | Changing `gitview` or embedding it in another app |
+| [Git view](docs/architecture/git-view.md) | Changing `apps/onegit/internal/gitview` |

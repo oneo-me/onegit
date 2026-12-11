@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/Icon.png" alt="Onegit" width="128">
+  <img src="apps/onegit/assets/Icon.png" alt="Onegit" width="128">
 </p>
 
 <h1 align="center">Onegit</h1>
@@ -53,24 +53,24 @@ Run from the repository root:
 
 ```sh
 GOWORK=off go mod download
-GOWORK=off go tool nsgo dev
+GOWORK=off go tool nsgo dev apps/onegit
 ```
 
-`go tool nsgo dev` runs Onegit and reloads it after code changes.
+`go tool nsgo dev apps/onegit` runs Onegit and reloads it after code changes.
 
 Format, check, test and build:
 
 ```sh
 gofmt -l .
-GOWORK=off go tool nsgo check
+GOWORK=off go tool nsgo check apps/onegit
 GOWORK=off go tool nsgo test
 GOWORK=off go test -race ./...
-GOWORK=off go tool nsgo build
+GOWORK=off go tool nsgo build apps/onegit
 ```
 
 Tests are headless and never open windows or native dialogs. The directory, icon and save pickers, the look of each screen, packaging and the app icon need manual review.
 
-`go tool nsgo build` makes every target [nsgo.yaml](nsgo.yaml) lists: macOS for Apple silicon and Intel, Windows and Linux for x64 and Arm64. Installers land in `dist/releases`: disk images, Windows installers, Debian and Arch packages and AppImages. Windows installers need NSIS (`brew install makensis`).
+`go tool nsgo build apps/onegit` makes every target [apps/onegit/nsgo.yaml](apps/onegit/nsgo.yaml) lists: macOS for Apple silicon and Intel, Windows and Linux for x64 and Arm64. Installers land in `apps/onegit/dist/releases`: disk images, Windows installers, Debian and Arch packages and AppImages. Windows installers need NSIS (`brew install makensis`).
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing code, and [AGENTS.md](AGENTS.md) for working rules. User-visible changes are listed in [CHANGELOG.md](CHANGELOG.md).
 

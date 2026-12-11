@@ -14,14 +14,14 @@ The view's `Toolbar` is centered between the name and the launchers, which keep 
 
 Raised icon buttons on the right are drawn with each kind's glyph rather than the application's icon:
 
-- The file manager, terminal and development tool open the selected worktree. Onegit finds them with the `launchers` package off the engine at startup; Settings chooses the terminal and tool, or hides either, saved as `terminal` and `editor` in `config.yaml`.
+- The file manager, terminal and development tool open the selected worktree. Onegit finds them with `apps/onegit/internal/launchers` off the engine at startup; Settings chooses the terminal and tool, or hides either, saved as `terminal` and `editor` in `config.yaml`.
 - GitHub opens the view's `GitHubPage`: the page of the remote the branch tracks, else of `origin` or the only remote, shown only when that is on GitHub.
 - A launcher that fails to open shows a toast.
 
 ## Onegit's choices for the view
 
 - The view reads when a worktree is shown and after an action; nothing watches files.
-- The Worktrees group is on, with no ref filter. The view's changes also refresh the title bar, such as its GitHub button.
+- The view's changes also refresh the title bar, such as its GitHub button.
 - The view's layout, ref group disclosure, line wrapping, drafts, pinned refs, reflog choice, merge type, fetch, pull, push, stash, rebase and cherry-pick options, and remotes fetched automatically are saved in `state.yaml` under `gitView`.
 - Commit authors' avatars are cached in `~/.onegit/avatars/`, downloaded from GitHub or Gravatar.
 
