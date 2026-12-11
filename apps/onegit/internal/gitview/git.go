@@ -44,7 +44,17 @@ var ErrNotFastForward = errors.New("the branch has diverged and cannot fast-forw
 // Git runs the git executable with Env, or the process environment when Env
 // is nil. When Env sets PATH, git is looked up there.
 type Git struct {
-	Env []string
+	Env       []string
+	ctx       context.Context
+	onCommand func(args []string, stdout, stderr string, err error)
+}
+
+// withActivity returns a copy of g whose commands inherit ctx and report
+// each command invocation and output to onCommand.
+func (g Git) withActivity(ctx context.Context, onCommand func(args []string, stdout, stderr string, err error)) Git {
+	g.ctx = ctx
+	g.onCommand = onCommand
+	return g
 }
 
 // Run runs git in dir and returns its trimmed standard output, or its
@@ -65,7 +75,11 @@ func (g Git) output(timeout time.Duration, dir string, args ...string) ([]byte, 
 
 // outputWith runs git with input as its standard input, unless it is nil.
 func (g Git) outputWith(timeout time.Duration, dir string, input []byte, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	parent := g.ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	hideConsole(cmd)
@@ -82,10 +96,16 @@ func (g Git) outputWith(timeout time.Duration, dir string, input []byte, args ..
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {
+		if g.onCommand != nil {
+			g.onCommand(args, stdout.String(), stderr.String(), err)
+		}
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return nil, errors.New(msg)
 		}
 		return nil, err
+	}
+	if g.onCommand != nil {
+		g.onCommand(args, stdout.String(), stderr.String(), nil)
 	}
 	return stdout.Bytes(), nil
 }
@@ -161,14 +181,24 @@ type Person struct {
 // covers every branch, remote branch and tag, and the checked out commit. A
 // repository without commits has an empty history.
 func (g Git) Commits(path string) ([]Commit, error) {
+	return g.CommitsForRefs(path, nil)
+}
+
+// CommitsForRefs reads the history reachable from refSpecs, or every branch,
+// remote branch, tag and HEAD when refSpecs is empty.
+func (g Git) CommitsForRefs(path string, refSpecs []string) ([]Commit, error) {
 	args := []string{"--no-optional-locks", "log", "--date-order", "-z",
 		"--decorate-refs=refs/heads", "--decorate-refs=refs/remotes", "--decorate-refs=refs/tags", "--decorate-refs=HEAD",
-		"--pretty=format:%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1e)%x1f%s%x1f%b",
-		"--branches", "--remotes", "--tags"}
-	if !g.Unborn(path) {
-		args = append(args, "HEAD")
-	} else if refs, _ := g.Run(path, "for-each-ref", "--count=1", "refs/heads", "refs/remotes", "refs/tags"); refs == "" {
-		return nil, nil
+		"--pretty=format:%H%x1f%h%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1e)%x1f%s%x1f%b"}
+	if len(refSpecs) > 0 {
+		args = append(args, refSpecs...)
+	} else {
+		args = append(args, "--branches", "--remotes", "--tags")
+		if !g.Unborn(path) {
+			args = append(args, "HEAD")
+		} else if refs, _ := g.Run(path, "for-each-ref", "--count=1", "refs/heads", "refs/remotes", "refs/tags"); refs == "" {
+			return nil, nil
+		}
 	}
 	out, err := g.output(historyTimeout, path, append(args, "--")...)
 	if err != nil {
@@ -235,6 +265,7 @@ type Ref struct {
 	Name, Hash    string
 	Upstream      RemoteBranch
 	Ahead, Behind int
+	Date          time.Time
 }
 
 // Refs are a repository's local branches, remote branches and tags, each
@@ -248,7 +279,7 @@ type Refs struct {
 // annotated tag; a remote's HEAD alias is left out.
 func (g Git) Refs(path string) (Refs, error) {
 	out, err := g.Run(path, "for-each-ref",
-		"--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)",
+		"--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track)%00%(creatordate:unix)",
 		"refs/heads", "refs/remotes", "refs/tags")
 	if err != nil {
 		return Refs{}, err
@@ -262,6 +293,11 @@ func (g Git) Refs(path string) (Refs, error) {
 		ref := Ref{Hash: fields[1]}
 		if fields[2] != "" {
 			ref.Hash = fields[2]
+		}
+		if len(fields) >= 7 {
+			if ts, err := strconv.ParseInt(strings.TrimSpace(fields[6]), 10, 64); err == nil && ts > 0 {
+				ref.Date = time.Unix(ts, 0)
+			}
 		}
 		var ok bool
 		switch {
@@ -395,7 +431,7 @@ func (g Git) Checkouts(path string) ([]Checkout, error) {
 		case "":
 			flush()
 		case "worktree":
-			cur.Path = value
+			cur.Path = filepath.Clean(filepath.FromSlash(value))
 		case "HEAD":
 			cur.Head = value
 		case "branch":
@@ -1840,4 +1876,106 @@ func (g Git) CreateTag(path, tag, rev, message string) error {
 	}
 	_, err := g.outputWith(readTimeout, path, []byte(message), "tag", "--annotate", "--cleanup=strip", "--file=-", tag, rev)
 	return err
+}
+
+// StopTracking removes paths from the index while keeping them in the
+// worktree.
+func (g Git) StopTracking(top string, paths ...string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	args := append([]string{"rm", "--cached", "--"}, paths...)
+	_, err := g.Run(top, args...)
+	return err
+}
+
+// AddToGitignore appends unique non-empty patterns to top/.gitignore,
+// creating the file when it does not exist.
+func (g Git) AddToGitignore(top string, patterns ...string) error {
+	var clean []string
+	for _, p := range patterns {
+		p = strings.TrimSpace(p)
+		if p != "" && !slices.Contains(clean, p) {
+			clean = append(clean, p)
+		}
+	}
+	if len(clean) == 0 {
+		return nil
+	}
+	file := filepath.Join(top, ".gitignore")
+	existing, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	have := map[string]bool{}
+	for line := range strings.Lines(string(existing)) {
+		have[strings.TrimRight(line, "\r\n")] = true
+	}
+	var add []string
+	for _, p := range clean {
+		if !have[p] {
+			add = append(add, p)
+		}
+	}
+	if len(add) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	b.Write(existing)
+	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
+		b.WriteByte('\n')
+	}
+	for _, p := range add {
+		b.WriteString(p)
+		b.WriteByte('\n')
+	}
+	return os.WriteFile(file, []byte(b.String()), 0o644)
+}
+
+// CheckPatch tests whether patch applies cleanly to top without modifying
+// the index or worktree.
+func (g Git) CheckPatch(top string, patch []byte, threeWay bool) error {
+	if len(bytes.TrimSpace(patch)) == 0 {
+		return errors.New("empty patch")
+	}
+	args := []string{"apply", "--check"}
+	if threeWay {
+		args = append(args, "--3way")
+	}
+	_, err := g.outputWith(readTimeout, top, patch, args...)
+	return err
+}
+
+// ApplyPatch applies patch to top, optionally using a 3-way merge.
+func (g Git) ApplyPatch(top string, patch []byte, threeWay bool) error {
+	if len(bytes.TrimSpace(patch)) == 0 {
+		return errors.New("empty patch")
+	}
+	args := []string{"apply"}
+	if threeWay {
+		args = append(args, "--3way")
+	}
+	_, err := g.outputWith(readTimeout, top, patch, args...)
+	return err
+}
+
+// CommitTemplate reads the repository's configured commit.template file,
+// returning empty text when none is configured or the file cannot be read.
+func (g Git) CommitTemplate(path string) (string, error) {
+	tmpl, err := g.Run(path, "config", "--path", "--get", "commit.template")
+	if err != nil || tmpl == "" {
+		return "", nil
+	}
+	if !filepath.IsAbs(tmpl) {
+		if top, err := g.Top(path); err == nil && top != "" {
+			tmpl = filepath.Join(top, tmpl)
+		} else {
+			tmpl = filepath.Join(path, tmpl)
+		}
+	}
+	data, err := os.ReadFile(tmpl)
+	if err != nil {
+		return "", err
+	}
+	return strings.ReplaceAll(string(data), "\r\n", "\n"), nil
 }

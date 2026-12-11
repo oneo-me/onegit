@@ -33,6 +33,7 @@ func listWorktrees(ctx context.Context, path string) ([]worktree, error) {
 		}
 	}
 	cmd.Env = append(cmd.Env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	hideConsole(cmd)
 	output, err := cmd.Output()
 	if ctx.Err() != nil {
 		return nil, ctx.Err()

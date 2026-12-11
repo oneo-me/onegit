@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // refTrees arrange the refs pane's branches, remote branches and tags by the
@@ -12,8 +13,12 @@ type refTrees struct {
 	branches, remotes, tags []*refNode
 }
 
-func newRefTrees(refs Refs) refTrees {
-	return refTrees{newRefTree(refs.Branches), newRefTree(refs.Remotes), newRefTree(refs.Tags)}
+func newRefTrees(refs Refs, branchSortDate, tagSortDate bool) refTrees {
+	return refTrees{
+		branches: newRefTree(refs.Branches, branchSortDate),
+		remotes:  newRefTree(refs.Remotes, branchSortDate),
+		tags:     newRefTree(refs.Tags, tagSortDate),
+	}
 }
 
 // refNode is a ref, or a folder of refs when children is not nil. path is
@@ -23,13 +28,14 @@ type refNode struct {
 	name, path, hash string
 	upstream         RemoteBranch
 	ahead, behind    int
+	date             time.Time
 	children         []*refNode
 }
 
 // newRefTree arranges refs by the slash-separated folders of their names,
 // each level listing folders before refs. A remote's name becomes the folder
 // of its branches.
-func newRefTree(refs []Ref) []*refNode {
+func newRefTree(refs []Ref, sortByDate bool) []*refNode {
 	root := &refNode{children: []*refNode{}}
 	folders := map[string]*refNode{"": root}
 	for _, ref := range refs {
@@ -45,21 +51,34 @@ func newRefTree(refs []Ref) []*refNode {
 				folders[path] = folder
 				parent.children = append(parent.children, folder)
 			}
+			if ref.Date.After(folder.date) {
+				folder.date = ref.Date
+			}
 			parent = folder
 		}
-		parent.children = append(parent.children, &refNode{name: ref.Name[strings.LastIndex(ref.Name, "/")+1:], path: ref.Name, hash: ref.Hash, upstream: ref.Upstream, ahead: ref.Ahead, behind: ref.Behind})
+		parent.children = append(parent.children, &refNode{
+			name: ref.Name[strings.LastIndex(ref.Name, "/")+1:], path: ref.Name, hash: ref.Hash,
+			upstream: ref.Upstream, ahead: ref.Ahead, behind: ref.Behind, date: ref.Date,
+		})
 	}
 	for _, folder := range folders {
-		sortRefChildren(folder.children)
+		sortRefChildren(folder.children, sortByDate)
 	}
 	return root.children
 }
 
-// sortRefChildren lists folders before refs, each sorted by name.
-func sortRefChildren(nodes []*refNode) {
+// sortRefChildren lists folders before refs, sorted either by latest commit
+// date (newest first) or by name.
+func sortRefChildren(nodes []*refNode, sortByDate bool) {
 	slices.SortStableFunc(nodes, func(a, b *refNode) int {
 		if fa, fb := a.children != nil, b.children != nil; fa != fb {
 			if fa {
+				return -1
+			}
+			return 1
+		}
+		if sortByDate && !a.date.Equal(b.date) {
+			if a.date.After(b.date) {
 				return -1
 			}
 			return 1
@@ -71,6 +90,10 @@ func sortRefChildren(nodes []*refNode) {
 // addRefFolder adds a folder for path to nodes, with its parents, unless
 // they exist, so a remote without fetched branches still has a row.
 func addRefFolder(nodes []*refNode, path string) []*refNode {
+	return addRefFolderSorted(nodes, path, false)
+}
+
+func addRefFolderSorted(nodes []*refNode, path string, sortByDate bool) []*refNode {
 	if path == "" {
 		return nodes
 	}
@@ -91,7 +114,7 @@ func addRefFolder(nodes []*refNode, path string) []*refNode {
 		if folder == nil {
 			folder = &refNode{name: part, path: prefix, children: []*refNode{}}
 			*current = append(*current, folder)
-			sortRefChildren(*current)
+			sortRefChildren(*current, sortByDate)
 		}
 		current = &folder.children
 	}

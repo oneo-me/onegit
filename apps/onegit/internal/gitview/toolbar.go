@@ -22,8 +22,69 @@ func (v *View) Toolbar(size core.Points) core.Node {
 			v.toolbarAction(cx, opPull, lucide.ArrowDownToLine, v.text("pull"), size, func() int { return tr().Behind }, v.canPull, v.openPullDialog),
 			v.toolbarAction(cx, opPush, lucide.ArrowUpFromLine, v.text("push"), size, func() int { return tr().Ahead }, v.canSync, func() { v.openPush("") }),
 			v.toolbarAction(cx, opStash, lucide.Archive, v.text("stash"), size, nil, v.canStash, v.openStash),
+			v.toolbarIconAction(cx, "activity", lucide.Activity, v.text("activity_title"), size,
+				func() bool { v.track(); return v.activity.HasRunning() },
+				func() bool { return true }, v.openActivityDialog),
+			v.toolbarToolsButton(cx, size),
+			v.toolbarIconAction(cx, "repo-settings", lucide.Settings, v.text("repo_settings_title"), size,
+				nil, v.available, v.openRepoSettings),
 		)
 	})
+}
+
+// toolbarToolsButton is a compact raised menu button grouping Repository Tools
+// (Git Flow, Git LFS, Pull Requests, Repository Statistics).
+func (v *View) toolbarToolsButton(cx *core.Scope, size core.Points) core.Node {
+	colors := ui.ColorsOf(cx)
+	disabled := v.is(func() bool { return !v.available() })
+	button := base.Button{Label: v.text("repo_tools_title"), TestID: "toolbar-tools", Disabled: disabled,
+		OnPress: func(e core.PressEvent) {
+			if !v.available() {
+				return
+			}
+			g := &menuGroups{}
+			gfLabel := v.text("gitflow_menu")
+			if !v.repo.gitFlowInit {
+				gfLabel = v.text("gitflow_init_menu")
+			}
+			g.item(gfLabel, !v.canSync(), v.openGitFlow)
+			g.item(v.text("lfs_menu"), false, v.openLFSDialog)
+			_, _, hasHost := v.defaultHostingRemote()
+			g.item(v.text("prs_menu"), !hasHost, v.openPRsDialog)
+			g.group()
+			g.item(v.text("stats_menu"), false, v.openStatsDialog)
+			v.popup(cx, e.PagePosition, g.items)
+		},
+		Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			CornerRadius: size / 2, BorderWidth: 1, FlexShrink: core.NoShrink, Disabled: &core.Style{Opacity: core.Alpha(0.45)}},
+		StyleFunc: func() core.Style { return raisedFace(cx) },
+		Children:  []core.Node{ui.Icon(lucide.Wrench, 15, colors.Text)}}
+	return ui.Tooltip{Text: v.text("repo_tools_title"), Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
+}
+
+// toolbarIconAction is a compact circular raised icon button in the toolbar.
+func (v *View) toolbarIconAction(cx *core.Scope, id string, icon func() *core.SVG, label string, size core.Points,
+	busy func() bool, can func() bool, action func()) core.Node {
+	colors := ui.ColorsOf(cx)
+	running := core.NewMemo(cx, func() bool { return busy != nil && busy() })
+	glyph := core.Dynamic(func(cx *core.Scope) core.Node {
+		if running.Get() {
+			return spinner(15)
+		}
+		return ui.Icon(icon, 15, colors.Text)
+	})
+	disabled := v.is(func() bool { return can != nil && !can() })
+	button := base.Button{Label: label, TestID: "toolbar-" + id, Disabled: disabled,
+		OnPress: func(core.PressEvent) {
+			if can == nil || can() {
+				action()
+			}
+		},
+		Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			CornerRadius: size / 2, BorderWidth: 1, FlexShrink: core.NoShrink, Disabled: &core.Style{Opacity: core.Alpha(0.45)}},
+		StyleFunc: func() core.Style { return raisedFace(cx) },
+		Children:  []core.Node{glyph}}
+	return ui.Tooltip{Text: label, Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
 }
 
 // toolbarAction is the toolbar button for op: a raised capsule with its

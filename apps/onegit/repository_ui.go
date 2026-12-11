@@ -68,12 +68,23 @@ func (s *settings) gitView() *gitview.View {
 		// manager.
 		OpenFile:   s.openFile,
 		RevealFile: s.revealFile,
+		// External diff/merge tools, submodule opening, web URLs and custom
+		// command context submenus.
+		OpenExternalDiff:  s.openExternalDiff,
+		OpenExternalMerge: s.openExternalMerge,
+		OpenRepository:    s.openRepository,
+		OpenURL:           s.openExternalURL,
+		CustomCommands:    s.gitViewCustomCommands,
+		RunCustomCommand:  s.runGitViewCustomCommand,
 		// A worktree, or a branch another worktree has checked out, switches
 		// the page to that worktree.
 		OpenWorktree: s.openWorktree,
 		OnWrite: func(op, _ string) {
 			if op == gitview.OpWorktree {
 				s.reloadWorktrees()
+			}
+			if s.selectedProject != nil {
+				s.refreshSingleProjectTracking(s.selectedProject.Path)
 			}
 		},
 	})
@@ -266,6 +277,8 @@ func (s *settings) root(cx *core.Scope) core.Node {
 	s.detectLaunchers()
 	return s.localized(cx, func(cx *core.Scope) core.Node {
 		return core.Group{s.windowContent(cx), s.settingsDialog(cx), s.commandPalette(cx), s.groupDialogView(cx),
+			s.emojiDialogView(cx), s.cloneDialogView(cx), s.initDialogView(cx),
+			s.customCmdEditorDialog(cx), s.customCmdPromptDialog(cx), s.customCmdOutputDialog(cx),
 			ui.Toasts{Toaster: s.toasts, Placement: ui.ToastBottomEnd, CloseLabel: s.text("关闭")}}
 	})
 }
@@ -284,11 +297,11 @@ func (s *settings) localized(cx *core.Scope, build func(cx *core.Scope) core.Nod
 
 // attach keeps the window's state in cx, the scope it shows in.
 func (s *settings) attach(cx *core.Scope) {
-	s.cx, s.rev = cx, core.NewSignal(cx, 0)
+	s.cx, s.rev, s.trackingRev = cx, core.NewSignal(cx, 0), core.NewSignal(cx, 0)
 	s.toasts = ui.NewToaster(cx)
 	s.category, s.query = core.NewSignal(cx, ""), core.NewSignal(cx, "")
 	cx.OnKey("mod+,", func() { s.show("", "") })
-	cx.OnKey("mod+f", s.openCommands)
+	cx.OnKey("mod+p", s.openCommands)
 }
 
 // windowContent is the main window's content.
@@ -310,6 +323,12 @@ func (s *settings) windowContent(cx *core.Scope) core.Node {
 func (s *settings) close() {
 	s.saveSidebarState()
 	s.cancelWorktrees()
+	s.cancelTracking()
+	s.cancelCustomCommandOutput()
+	if s.cloneDialog.cancel != nil {
+		s.cloneDialog.cancel()
+		s.cloneDialog.cancel = nil
+	}
 	if s.repo.view != nil {
 		s.repo.view.Close()
 	}

@@ -43,7 +43,7 @@ func findProject(root *projectNode, path string) *projectNode {
 }
 
 func TestSidebarRestartAndMerge(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

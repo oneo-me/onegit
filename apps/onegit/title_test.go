@@ -15,7 +15,7 @@ import (
 // The repository's actions live in the title bar beside its name, not in a
 // strip of their own.
 func TestRepositoryTitleActions(t *testing.T) {
-	root := t.TempDir()
+	root := tempDir(t)
 	repo := filepath.Join(root, "demo")
 	testGit(t, "init", repo)
 	s := &settings{systemLanguage: "zh-CN", selectedProject: &projectNode{Path: repo, Repository: true}}
@@ -32,9 +32,9 @@ func TestRepositoryTitleActions(t *testing.T) {
 
 	// The toolbar sits in the middle, and the name stays with several
 	// worktrees, whose tabs belong to the page.
-	fetch, stash := app.Find("id:toolbar-fetch").Bounds(), app.Find("id:toolbar-stash").Bounds()
-	if mid := (fetch.Origin.X + stash.Origin.X + stash.Size.Width) / 2; mid < 380 || mid > 420 {
-		t.Fatalf("toolbar not centered: %v to %v", fetch, stash)
+	fetch, end := app.Find("id:toolbar-fetch").Bounds(), app.Find("id:toolbar-repo-settings").Bounds()
+	if mid := (fetch.Origin.X + end.Origin.X + end.Size.Width) / 2; mid < 380 || mid > 420 {
+		t.Fatalf("toolbar not centered: %v to %v", fetch, end)
 	}
 	s.overview.Worktrees = []worktree{{Path: repo}, {Path: filepath.Join(root, "feature")}}
 	s.invalidate()
@@ -47,7 +47,7 @@ func TestRepositoryTitleActions(t *testing.T) {
 // worktree and the repository's GitHub page; a launcher that fails shows a
 // toast.
 func TestRepositoryTitleLaunchers(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,9 +70,9 @@ func TestRepositoryTitleLaunchers(t *testing.T) {
 	waitFor(t, app, func() bool {
 		return !s.scanning && !s.overview.Loading && !s.repositoryLoading() && s.gitView().GitHubPage() != ""
 	})
-	stash := app.Find("id:toolbar-stash").Bounds()
+	toolbarEnd := app.Find("id:toolbar-repo-settings").Bounds()
 	for _, id := range []string{"launcher-files", "launcher-terminal", "open-github"} {
-		if b := app.WaitFor("id:"+id, time.Second).Bounds(); b.Origin.X < stash.Origin.X || b.Origin.X+b.Size.Width > 1000 {
+		if b := app.WaitFor("id:"+id, time.Second).Bounds(); b.Origin.X < toolbarEnd.Origin.X || b.Origin.X+b.Size.Width > 1000 {
 			t.Fatalf("%s before the Git actions: %+v", id, b)
 		}
 	}

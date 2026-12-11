@@ -36,7 +36,7 @@ func TestViewGroupMenus(t *testing.T) {
 	// The Branches heading creates a branch at the checked out commit and
 	// offers the stale branches.
 	app.RightClick("id:group-branches")
-	if got, want := menuLabels(app), []string{"New Branch…", "Select Stale Local Branches", "Push Multiple Branches…", "Delete Multiple Branches…"}; !slices.Equal(got, want) {
+	if got, want := menuLabels(app), []string{"New Branch…", "Select Stale Local Branches", "Push Multiple Branches…", "Delete Multiple Branches…", "Initialize Git Flow…", "Sort by Name", "Sort by Latest Commit Date"}; !slices.Equal(got, want) {
 		t.Fatalf("branches menu %q", got)
 	}
 	app.ChoosePopup("New Branch…")
@@ -47,7 +47,7 @@ func TestViewGroupMenus(t *testing.T) {
 
 	// The Tags heading tags the checked out commit.
 	app.RightClick("id:group-tags")
-	if got, want := menuLabels(app), []string{"New Tag…", "Push Multiple Tags…", "Delete Multiple Tags…"}; !slices.Equal(got, want) {
+	if got, want := menuLabels(app), []string{"New Tag…", "Push Multiple Tags…", "Delete Multiple Tags…", "Sort by Name", "Sort by Latest Commit Date", "Hide Tags"}; !slices.Equal(got, want) {
 		t.Fatalf("tags menu %q", got)
 	}
 	app.ChoosePopup("New Tag…")
@@ -95,7 +95,7 @@ func TestViewRemoteMenu(t *testing.T) {
 
 	// The heading adds a remote.
 	app.RightClick("id:group-remotes")
-	if got, want := menuLabels(app), []string{"Add New Remote…"}; !slices.Equal(got, want) {
+	if got, want := menuLabels(app), []string{"Add New Remote…", "Sort by Name", "Sort by Latest Commit Date"}; !slices.Equal(got, want) {
 		t.Fatalf("remotes menu %q", got)
 	}
 	app.ClosePopup()

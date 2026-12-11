@@ -180,7 +180,7 @@ func TestViewStagesAndDiscardsChosenFiles(t *testing.T) {
 			menu = append(menu, item.Label)
 		}
 	}
-	if got := strings.Join(menu, ","); got != "File History…,Blame…,-,Stage,Discard Changes…,Stage All Changes,-,Stash 1 File…,-,Copy File Paths,Copy Absolute Paths" {
+	if got := strings.Join(menu, ","); got != "File History…,Blame…,-,Stage,Discard Changes…,Stage All Changes,-,Stash 1 File…,-,Ignore,-,Copy File Paths,Copy Absolute Paths" {
 		t.Fatalf("menu: %s", got)
 	}
 	app.ClosePopup()

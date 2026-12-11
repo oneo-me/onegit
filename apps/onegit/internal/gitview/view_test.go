@@ -72,7 +72,7 @@ func shows(app *nsgotest.App, text string) bool { return len(app.Query("text:"+t
 
 func testRepo(t *testing.T) string {
 	t.Helper()
-	repo, err := filepath.EvalSymlinks(t.TempDir())
+	repo, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +577,7 @@ func TestViewBranchMenu(t *testing.T) {
 	// A branch another worktree has checked out leaves out what cannot
 	// apply to it, and fast-forwards only once its upstream moves on.
 	want := []string{"Fast-Forward to 'origin/main'", "Push to 'origin'…", "-", "Merge into '123'…", "Rebase '123' on 'main'…",
-		"Interactively Rebase '123' onto 'main'…", "-", "New Branch…", "New Tag…", "-", "Tracking", "Rename…", "Pin Reference", "-", "Copy Branch Name"}
+		"Interactively Rebase '123' onto 'main'…", "-", "New Branch…", "New Tag…", "-", "Tracking", "Rename…", "Pin Reference", "Filter Commits by This Ref", "-", "Copy Branch Name"}
 	if got := menu("main"); !slices.Equal(got, want) {
 		t.Fatalf("menu %q", got)
 	}

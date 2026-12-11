@@ -10,7 +10,11 @@ import (
 
 // ungroupedID is the reserved ID of Ungrouped Projects in a parent directory's
 // group order. It has no name and cannot be renamed or deleted.
-const ungroupedID = "ungrouped"
+// pinnedGroupID identifies the Pinned section for drag-and-drop targeting.
+const (
+	ungroupedID   = "ungrouped"
+	pinnedGroupID = "pinned"
+)
 
 // projectGroup is a user-made sidebar group. Projects name their group by ID,
 // so renaming a group keeps its projects.
@@ -39,7 +43,7 @@ func (s *settings) projectGroups() []*projectGroup {
 		}
 	}
 	groups = append(groups, &projectGroup{ID: ungroupedID})
-	if s.projectRoot != "" {
+	if s.projectRoot != "" || len(s.state.AddedProjects) > 0 {
 		if s.state.Groups == nil {
 			s.state.Groups = make(map[string][]*projectGroup)
 		}
@@ -86,6 +90,9 @@ func (s *settings) createGroup(name string) *projectGroup {
 		}
 	}
 	groups = append(groups[:at], append([]*projectGroup{group}, groups[at:]...)...)
+	if s.state.Groups == nil {
+		s.state.Groups = make(map[string][]*projectGroup)
+	}
 	s.state.Groups[s.projectRoot] = groups
 	return group
 }
@@ -103,8 +110,11 @@ func (s *settings) deleteGroup(id string) {
 			kept = append(kept, group)
 		}
 	}
+	if s.state.Groups == nil {
+		s.state.Groups = make(map[string][]*projectGroup)
+	}
 	s.state.Groups[s.projectRoot] = kept
-	walkProjects(s.projectTree, func(node *projectNode) {
+	s.walkAllProjects(func(node *projectNode) {
 		if node.Group == id {
 			node.Group = ""
 		}
@@ -158,6 +168,44 @@ func (s *settings) moveProjectToGroup(node *projectNode, id string) {
 		id = ""
 	}
 	node.Group = id
+	s.saveSidebarState()
+	s.invalidate()
+}
+
+// projectGroupID returns the sidebar section currently displaying node:
+// pinnedGroupID, a user group ID, or ungroupedID.
+func (s *settings) projectGroupID(node *projectNode) string {
+	if node == nil {
+		return ""
+	}
+	if node.Pinned {
+		return pinnedGroupID
+	}
+	if s.groupIDs()[node.Group] {
+		return node.Group
+	}
+	return ungroupedID
+}
+
+// dropProjectToGroup applies a drag-and-drop of a repository row onto a group
+// section (Pinned, a user group, or Ungrouped Projects).
+func (s *settings) dropProjectToGroup(node *projectNode, target string) {
+	if node == nil || !node.Repository || target == "" {
+		return
+	}
+	switch target {
+	case pinnedGroupID:
+		node.Pinned = true
+	case ungroupedID:
+		node.Pinned = false
+		node.Group = ""
+	default:
+		if !s.groupIDs()[target] {
+			return
+		}
+		node.Pinned = false
+		node.Group = target
+	}
 	s.saveSidebarState()
 	s.invalidate()
 }

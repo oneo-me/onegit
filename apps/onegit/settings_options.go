@@ -75,12 +75,21 @@ func (s *settings) categories(cx *core.Scope) []ui.SettingsCategory {
 			{ID: "projects", Title: s.text("项目"), Items: []ui.SettingsItem{{ID: "parent-directory", Title: s.text("项目父目录"),
 				Keywords: []string{"路径", "文件夹", "directory", "folder"}, Control: directory, Stacked: true}}},
 		}},
-		{ID: "tools", Title: s.text("工具"), Section: s.text("应用"), Icon: lucide.Wrench, Groups: []ui.SettingsGroup{{ID: "launchers", Items: []ui.SettingsItem{
-			{ID: "terminal", Title: s.text("终端"), Keywords: []string{"terminal", "shell", "console", "命令行"},
-				Control: s.launcherSetting(launchers.Terminal, s.text("终端"))},
-			{ID: "editor", Title: s.text("开发工具"), Keywords: []string{"editor", "IDE", "code", "编辑器", "代码"},
-				Control: s.launcherSetting(launchers.Editor, s.text("开发工具"))},
-		}}}},
+		{ID: "tools", Title: s.text("工具"), Section: s.text("应用"), Icon: lucide.Wrench, Groups: []ui.SettingsGroup{
+			{ID: "launchers", Items: []ui.SettingsItem{
+				{ID: "terminal", Title: s.text("终端"), Keywords: []string{"terminal", "shell", "console", "命令行"},
+					Control: s.launcherSetting(launchers.Terminal, s.text("终端"))},
+				{ID: "editor", Title: s.text("开发工具"), Keywords: []string{"editor", "IDE", "code", "编辑器", "代码"},
+					Control: s.launcherSetting(launchers.Editor, s.text("开发工具"))},
+			}},
+			{ID: "external-tools", Title: s.text("外部差异与合并工具"), Items: []ui.SettingsItem{
+				{ID: "diff-tool", Title: s.text("外部差异工具"), Keywords: []string{"diff", "compare", "external", "差异", "对比"},
+					Control: s.externalToolSetting("diff", s.text("外部差异工具")), Stacked: true},
+				{ID: "merge-tool", Title: s.text("外部合并工具"), Keywords: []string{"merge", "conflict", "external", "合并", "冲突"},
+					Control: s.externalToolSetting("merge", s.text("外部合并工具")), Stacked: true},
+			}},
+		}},
+		s.customCommandsCategory(cx),
 		{ID: "appearance", Title: s.text("外观"), Section: s.text("应用"), Icon: lucide.Palette, Groups: []ui.SettingsGroup{{ID: "theme", Items: []ui.SettingsItem{{
 			ID: "theme", Title: s.text("主题"), Description: s.text("与侧边栏底部的主题选项同步。"),
 			Control: settingsSelect(s.text("主题偏好"), themes, func() string { s.track(); return s.theme() }, s.setTheme, "theme-select"),

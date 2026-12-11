@@ -22,7 +22,9 @@ type projectNode struct {
 	Removed    bool   `yaml:"removed,omitempty"`
 	Group      string `yaml:"group,omitempty"`
 	// Icon is the path of the image the user chose for a repository.
-	Icon      string `yaml:"icon,omitempty"`
+	Icon string `yaml:"icon,omitempty"`
+	// Emoji is the emoji icon the user chose for a repository.
+	Emoji     string `yaml:"emoji,omitempty"`
 	savedOpen bool
 	Children  []*projectNode `yaml:"children,omitempty"`
 }
@@ -91,6 +93,7 @@ func scanProjects(ctx context.Context, root string) (*projectNode, error) {
 			// used by linked worktrees and initialized submodules.
 			cmd := exec.CommandContext(probeCtx, git, "-C", path, "rev-parse", "--absolute-git-dir")
 			cmd.Env = env
+			hideConsole(cmd)
 			_, probeErr := cmd.Output()
 			if probeErr == nil {
 				arg := "--show-toplevel"
@@ -99,6 +102,7 @@ func scanProjects(ctx context.Context, root string) (*projectNode, error) {
 				}
 				cmd = exec.CommandContext(probeCtx, git, "-C", path, "rev-parse", arg)
 				cmd.Env = env
+				hideConsole(cmd)
 				output, err := cmd.Output()
 				if err == nil {
 					resolved, err := filepath.EvalSymlinks(strings.TrimSuffix(string(output), "\n"))

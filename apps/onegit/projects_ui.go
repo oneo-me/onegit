@@ -30,16 +30,31 @@ func (s *settings) scanProjects() {
 	root := s.values.ProjectParentDir
 	if root != s.projectRoot {
 		s.cancelWorktrees()
+		s.cancelTracking()
+		s.projectTracking = nil
 		s.projectRoot = root
 		s.projectTree, s.selectedProject = s.state.Roots[root], nil
 		s.restoreProjectSelection()
 	}
 	var paths []string
 	walkProjects(s.projectTree, func(n *projectNode) { paths = append(paths, n.Path) })
+	var addedPaths []string
+	for _, n := range s.state.AddedProjects {
+		if n != nil && n.Repository {
+			addedPaths = append(addedPaths, n.Path)
+		}
+	}
 	s.scanning = root != ""
 	s.invalidate()
 	if root == "" {
+		s.restoreProjectSelection()
+		if len(addedPaths) > 0 {
+			s.refreshProjectTracking()
+		}
 		return
+	}
+	if s.projectTree != nil || len(addedPaths) > 0 {
+		s.refreshProjectTracking()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.scanCancel = cancel
@@ -62,18 +77,30 @@ func (s *settings) scanProjects() {
 				missing[path] = errors.Is(statErr, os.ErrNotExist)
 			}
 		}
+		addedMissing := map[string]bool{}
+		for _, path := range addedPaths {
+			if ctx.Err() != nil {
+				return
+			}
+			_, statErr := os.Stat(path)
+			if statErr == nil || errors.Is(statErr, os.ErrNotExist) {
+				addedMissing[path] = errors.Is(statErr, os.ErrNotExist)
+			}
+		}
 		post(func() {
 			if version != s.scanVersion {
 				return
 			}
 			s.scanning = false
 			s.projectTree = mergeProjects(s.projectTree, tree, missing)
+			s.reconcileAddedProjects(addedMissing)
 			s.restoreProjectSelection()
 			s.saveSidebarState()
 			if err != nil {
 				s.scanProblem = err.Error()
 			}
 			s.invalidate()
+			s.refreshProjectTracking()
 		})
 	}()
 }
@@ -92,8 +119,8 @@ func (s *settings) sidebarKey() string {
 	s.track()
 	var b strings.Builder
 	fmt.Fprint(&b, s.language(), s.values.ProjectParentDir, "\x00", s.stateProblem, "\x00", s.scanProblem, "\x00", s.projectRoot)
-	walkProjects(s.projectTree, func(n *projectNode) {
-		fmt.Fprint(&b, n.Path, n.Repository, n.Open, n.Missing, n.Pinned, n.Removed, n.Group, n.Icon, s.projectIcons[n.Icon] != nil, ";")
+	s.walkAllProjects(func(n *projectNode) {
+		fmt.Fprint(&b, n.Path, n.Repository, n.Open, n.Missing, n.Pinned, n.Removed, n.Group, n.Icon, n.Emoji, s.projectIcons[n.Icon] != nil, ";")
 	})
 	for _, g := range s.projectGroups() {
 		fmt.Fprint(&b, g.ID, g.Name, ";")
@@ -101,17 +128,60 @@ func (s *settings) sidebarKey() string {
 	return b.String()
 }
 
-// worktreeSidebar is the sidebar: the command palette's trigger above the
-// projects in their groups.
+// sidebarAddMenu is the compact + quick-actions menu in the sidebar header.
+func (s *settings) sidebarAddMenu(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
+	return ui.Menu{
+		Label:  s.text("添加"),
+		TestID: "sidebar-add",
+		Trigger: ui.Button{
+			Variant: ui.ButtonGhost,
+			Style:   core.Style{Width: core.Pt(28), Height: core.Pt(28), Padding: core.All(0), CornerRadius: 8, FlexShrink: core.NoShrink},
+		},
+		Face: core.View{
+			Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+			Children: []core.Node{
+				ui.Icon(lucide.Plus, 15, colors.Muted),
+			},
+		},
+		Children: []core.Node{
+			ui.MenuItem{Text: s.text("新建分组…"), Icon: lucide.FolderPlus, TestID: "add-new-group", OnSelect: func() { s.openGroupDialog("", nil) }},
+			ui.MenuSeparator{},
+			ui.MenuItem{Text: s.text("添加现有仓库…"), Icon: lucide.FolderGit, TestID: "add-existing-repo", OnSelect: s.addExistingRepository},
+			ui.MenuItem{Text: s.text("克隆仓库…"), Icon: lucide.Download, TestID: "add-clone-repo", OnSelect: s.openCloneDialog},
+			ui.MenuItem{Text: s.text("初始化仓库…"), Icon: lucide.FilePlus, TestID: "add-init-repo", OnSelect: s.openInitDialog},
+		},
+	}
+}
+
+// worktreeSidebar is the sidebar: the command palette trigger and quick
+// actions above the projects in their groups.
 func (s *settings) worktreeSidebar(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
 	rows := region(cx, s.sidebarKey, func(cx *core.Scope) core.Node {
-		if s.values.ProjectParentDir == "" {
+		if s.values.ProjectParentDir == "" && len(s.state.AddedProjects) == 0 {
 			return nil
 		}
 		return core.View{Style: core.Style{Gap: 4, Padding: core.Edges{Top: 6, Right: 8, Bottom: 6, Left: 6}}, Children: s.sidebarRows(cx)}
 	})
+	header := core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Padding: core.Symmetric(0, 8), FlexShrink: core.NoShrink},
+		Children: []core.Node{
+			s.commandTrigger(cx),
+			s.sidebarAddMenu(cx),
+			ui.IconButton{
+				Icon:     lucide.RefreshCw,
+				Label:    s.text("刷新"),
+				TestID:   "sidebar-refresh",
+				Size:     28,
+				IconSize: 14,
+				Tint:     colors.Muted,
+				OnPress:  s.refreshSidebar,
+			},
+		},
+	}
 	return core.View{Style: ui.FillRest, Children: []core.Node{
-		core.View{Style: core.Style{Padding: core.Symmetric(0, 8), FlexShrink: core.NoShrink}, Children: []core.Node{s.commandTrigger(cx)}},
+		header,
 		ui.ScrollView{Style: ui.FillRest, Children: []core.Node{rows}},
 	}}
 }
@@ -127,7 +197,7 @@ func (s *settings) sidebarRows(cx *core.Scope) []core.Node {
 				core.Text{Content: problem, Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(colors.Muted)}}})
 		}
 	}
-	pinned, grouped, visible := sidebarProjects(s.projectTree, s.groupIDs())
+	pinned, grouped, visible, extraUngrouped := sidebarProjectsWithAdded(s.projectTree, s.state.AddedProjects, s.groupIDs())
 	var pinnedRows []core.Node
 	for _, node := range pinned {
 		pinnedRows = append(pinnedRows, s.projectRow(cx, node, 0, nil)...)
@@ -142,7 +212,7 @@ func (s *settings) sidebarRows(cx *core.Scope) []core.Node {
 			nodes = append(nodes, s.projectGroup(cx, group.ID, group.Name, &group.Open, len(grouped[group.ID]), rows))
 			continue
 		}
-		ungrouped := 0
+		ungrouped := len(extraUngrouped)
 		for node := range visible {
 			if node.Repository {
 				ungrouped++
@@ -161,6 +231,9 @@ func (s *settings) sidebarRows(cx *core.Scope) []core.Node {
 					rows = append(rows, s.projectRow(cx, child, 0, visible)...)
 				}
 			}
+		}
+		for _, node := range extraUngrouped {
+			rows = append(rows, s.projectRow(cx, node, 0, nil)...)
 		}
 		nodes = append(nodes, s.projectGroup(cx, ungroupedID, s.text("未分组项目"), &s.state.OtherOpen, ungrouped, rows))
 	}
@@ -206,19 +279,39 @@ func (s *settings) projectGroup(cx *core.Scope, id, label string, expanded **boo
 		number.Style.Padding, number.Style.FlexShrink = core.Edges{Top: 4, Right: 8, Bottom: 4}, core.NoShrink
 		header = append(header, ui.Spacer{}, number)
 	}
-	group := core.View{TestID: key + "-group", Style: core.Style{CornerRadius: 8, FlexShrink: core.NoShrink},
+	frameID := id
+	if frameID == "" {
+		frameID = pinnedGroupID
+	}
+	groupRef := &core.Ref{}
+	if s.groupRefs == nil {
+		s.groupRefs = map[string]*core.Ref{}
+	}
+	s.groupRefs[frameID] = groupRef
+	group := core.View{Ref: groupRef, TestID: key + "-group", Style: core.Style{CornerRadius: 8, FlexShrink: core.NoShrink},
 		OnLayout: func(b core.Bounds) {
 			if s.groupFrames == nil {
 				s.groupFrames = map[string]core.Bounds{}
 			}
-			s.groupFrames[id] = b
+			s.groupFrames[frameID] = b
+		},
+		StyleFunc: func() core.Style {
+			s.track()
+			if s.dragTarget == frameID {
+				return core.Style{Background: ui.Alpha(colors.Accent(), 0.12)}
+			}
+			return core.Style{}
 		}}
 	if id != "" {
 		var start core.Bounds
 		heading.OnPan = func(e core.PanEvent) {
 			switch e.Phase {
 			case core.GestureBegan:
-				start = s.groupFrames[id]
+				if b, ok := groupRef.Bounds(); ok {
+					start = b
+				} else {
+					start = s.groupFrames[frameID]
+				}
 			case core.GestureChanged:
 				target := s.groupAt(start.Origin.Y + start.Size.Height/2 + e.Translation.Y)
 				if target == id {
@@ -238,13 +331,6 @@ func (s *settings) projectGroup(cx *core.Scope, id, label string, expanded **boo
 				s.dragTarget = ""
 				s.invalidate()
 			}
-		}
-		group.StyleFunc = func() core.Style {
-			s.track()
-			if s.dragTarget == id {
-				return core.Style{Background: ui.Alpha(colors.Accent(), 0.12)}
-			}
-			return core.Style{}
 		}
 	}
 	header[0] = heading
@@ -277,9 +363,34 @@ func disclosureArrow(cx *core.Scope, open func() bool) core.Node {
 // groupAt is the group, other than Pinned, whose frame holds y, the
 // nearest one past the first or last.
 func (s *settings) groupAt(y core.Points) string {
+	return s.dropGroupAt(y, false)
+}
+
+// projectDropGroupAt is the group (including Pinned, user groups, and
+// Ungrouped Projects) whose frame holds y, or the nearest one past the ends.
+func (s *settings) projectDropGroupAt(y core.Points) string {
+	return s.dropGroupAt(y, true)
+}
+
+func (s *settings) dropGroupAt(y core.Points, includePinned bool) string {
+	active := map[string]bool{}
+	if includePinned {
+		active[pinnedGroupID] = true
+	}
+	for _, g := range s.projectGroups() {
+		active[g.ID] = true
+	}
 	best, distance := "", core.Points(-1)
-	for id, b := range s.groupFrames {
-		if id == "" {
+	for id := range active {
+		var b core.Bounds
+		var ok bool
+		if ref := s.groupRefs[id]; ref != nil {
+			b, ok = ref.Bounds()
+		}
+		if !ok {
+			b, ok = s.groupFrames[id]
+		}
+		if !ok {
 			continue
 		}
 		d := core.Points(0)
@@ -314,6 +425,14 @@ func (s *settings) projectRow(cx *core.Scope, node *projectNode, depth int, visi
 		img := s.projectImage(node)
 		svg, _ := core.ParseSVG(img)
 		switch {
+		case node.Emoji != "":
+			lead = core.View{
+				TestID: "project-emoji:" + node.Path,
+				Style:  core.Style{Width: core.Pt(size), Height: core.Pt(size), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: core.NoShrink},
+				Children: []core.Node{
+					core.Text{Content: node.Emoji, Style: core.Style{FontSize: 15, LineHeight: size, TextAlign: core.TextAlignCenter}},
+				},
+			}
 		case img != nil && strings.EqualFold(filepath.Ext(node.Icon), ".svg") && svg != nil:
 			lead = core.Icon{SVG: svg, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.NoShrink}}
 		case img != nil:
@@ -331,6 +450,10 @@ func (s *settings) projectRow(cx *core.Scope, node *projectNode, depth int, visi
 	}
 	text := ui.Text(label, 13, ui.Regular, colors.Text)
 	text.MaxLines, text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, 1, core.Shrink(1), core.Pt(0)
+	children := []core.Node{lead, text}
+	if node.Repository && !node.Bare {
+		children = append(children, s.trackingBadge(cx, node.Path))
+	}
 	row := core.View{Role: core.RoleButton, Label: label, TestID: "project:" + node.Path, NoFocus: true,
 		Selected: func() bool { s.track(); return s.selectedProject == node },
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.NoShrink,
@@ -346,7 +469,41 @@ func (s *settings) projectRow(cx *core.Scope, node *projectNode, depth int, visi
 			s.selectProject(node)
 		},
 		OnContextMenu: func(e core.ContextMenuEvent) { s.popup(cx, e.PagePosition, s.projectMenu(node)) },
-		Children:      []core.Node{lead, text}}
+		Children:      children}
+	if node.Repository {
+		rowRef := &core.Ref{}
+		row.Ref = rowRef
+		var start core.Bounds
+		row.OnPan = func(e core.PanEvent) {
+			switch e.Phase {
+			case core.GestureBegan:
+				start, _ = rowRef.Bounds()
+				s.dragProject = node
+			case core.GestureChanged:
+				target := s.projectDropGroupAt(start.Origin.Y + start.Size.Height/2 + e.Translation.Y)
+				if target == s.projectGroupID(node) {
+					target = ""
+				}
+				if target != s.dragTarget {
+					s.dragTarget = target
+					s.invalidate()
+				}
+			case core.GestureEnded:
+				target := s.dragTarget
+				s.dragTarget = ""
+				s.dragProject = nil
+				if target != "" {
+					s.dropProjectToGroup(node, target)
+				} else {
+					s.invalidate()
+				}
+			case core.GestureCancelled:
+				s.dragTarget = ""
+				s.dragProject = nil
+				s.invalidate()
+			}
+		}
+	}
 	if folder {
 		row.Expanded = func() bool { return node.Open }
 	}
@@ -377,8 +534,9 @@ func (s *settings) projectMenu(node *projectNode) []core.MenuItem {
 		s.saveSidebarState()
 		s.invalidate()
 	}}, s.projectGroupMenu(node), core.MenuItem{Separator: true},
-		core.MenuItem{Label: s.text("选择图标…"), OnSelect: func() { s.chooseProjectIcon(node) }})
-	if node.Icon != "" {
+		core.MenuItem{Label: s.text("选择图标…"), OnSelect: func() { s.chooseProjectIcon(node) }},
+		core.MenuItem{Label: s.text("选择 Emoji…"), OnSelect: func() { s.openEmojiPicker(node) }})
+	if node.Icon != "" || node.Emoji != "" {
 		items = append(items, core.MenuItem{Label: s.text("恢复默认图标"), OnSelect: func() { s.resetProjectIcon(node) }})
 	}
 	return append(items, core.MenuItem{Separator: true}, core.MenuItem{Label: s.text("移除项目"), OnSelect: func() { s.removeProject(node) }})
@@ -408,13 +566,16 @@ func (s *settings) openFolder(path string) {
 	})
 }
 
-// removeProject hides a project from the sidebar without touching its files.
-// The hidden flag lives in the cached tree, so scans and restarts keep it.
+// removeProject hides a scanned project or removes a manually added project
+// from the sidebar without touching its files on disk.
 func (s *settings) removeProject(node *projectNode) {
 	if node == nil || !node.Repository || node.Removed {
 		return
 	}
-	node.Removed = true
+	wasAdded := s.removeAddedProject(node)
+	if !wasAdded {
+		node.Removed = true
+	}
 	selected := s.selectedProject == node
 	if selected {
 		s.cancelWorktrees()
@@ -428,11 +589,18 @@ func (s *settings) removeProject(node *projectNode) {
 		ID: "project-removed:" + node.Path, Title: s.text("已移除项目"), Description: projectName(node.Path),
 		Action: s.text("撤销"), Duration: 8 * time.Second,
 		OnAction: func() {
-			node.Removed = false
+			if wasAdded {
+				if s.findAnyProject(node.Path) == nil {
+					s.state.AddedProjects = append(s.state.AddedProjects, node)
+				}
+			} else {
+				node.Removed = false
+			}
 			s.saveSidebarState()
 			if s.selectedProject == nil {
 				s.restoreProjectSelection()
 			}
+			s.refreshSingleProjectTracking(node.Path)
 			s.invalidate()
 		},
 	})
@@ -503,6 +671,42 @@ func sidebarProjects(root *projectNode, groups map[string]bool) (pinned []*proje
 		sortProjects(nodes)
 	}
 	return pinned, grouped, visible
+}
+
+// sidebarProjectsWithAdded extends sidebarProjects to also project manually
+// added repositories into Pinned, user groups, or Ungrouped Projects without
+// duplicating any repository already present in root.
+func sidebarProjectsWithAdded(root *projectNode, added []*projectNode, groups map[string]bool) (pinned []*projectNode, grouped map[string][]*projectNode, visible map[*projectNode]bool, extraUngrouped []*projectNode) {
+	pinned, grouped, visible = sidebarProjects(root, groups)
+	if len(added) == 0 {
+		return pinned, grouped, visible, nil
+	}
+	seen := map[string]bool{}
+	walkProjects(root, func(node *projectNode) {
+		if node.Repository {
+			seen[node.Path] = true
+		}
+	})
+	for _, node := range added {
+		if node == nil || !node.Repository || node.Removed || seen[node.Path] {
+			continue
+		}
+		seen[node.Path] = true
+		switch {
+		case node.Pinned:
+			pinned = append(pinned, node)
+		case groups[node.Group]:
+			grouped[node.Group] = append(grouped[node.Group], node)
+		default:
+			extraUngrouped = append(extraUngrouped, node)
+		}
+	}
+	sortProjects(pinned)
+	for _, nodes := range grouped {
+		sortProjects(nodes)
+	}
+	sortProjects(extraUngrouped)
+	return pinned, grouped, visible, extraUngrouped
 }
 
 // sortProjects orders flat groups by name case-insensitively, then by path.

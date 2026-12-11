@@ -184,12 +184,28 @@ func (v *View) refMenu(cx *core.Scope, t refTarget, n *refNode) []core.MenuItem 
 			pin = v.text("ref_unpin")
 		}
 		g.item(pin, false, func() { v.togglePinned(t.group, t.name) })
+		g.check(v.text("ref_filter_commits"), v.isRefFiltered(t.group, t.name), false, func() { v.toggleRefFilter(t.group, t.name) })
 		if d, ok := v.newRefDeletion(t.group, n); ok {
 			g.item(v.text("delete_ref"), !can, func() { v.openRefDeletion(d) })
 		}
 	}
 	g.group()
 	g.item(v.text("ref_copy_"+t.group), false, func() { cx.SetClipboard(t.name) })
+	targets := []string{"branch", "ref"}
+	remoteName := ""
+	if t.group == "tags" {
+		targets = []string{"tag", "ref"}
+	} else if t.group == "remotes" {
+		remoteName = refRemote(v.repo.github, t.name)
+	}
+	v.customCommandItems(g, targets, CustomCommandContext{
+		WorktreePath: v.path,
+		Branch:       v.tracking.Branch,
+		SHA:          t.hash,
+		ShortSHA:     t.hash[:min(len(t.hash), 7)],
+		RefName:      t.name,
+		RemoteName:   remoteName,
+	})
 	return g.items
 }
 
@@ -309,6 +325,7 @@ func (v *View) commitMenu(cx *core.Scope, commit Commit) []core.MenuItem {
 	g.item(v.text("ref_revert"), !can, func() { v.openRevert(commit) })
 	g.item(v.text("ref_save_patch"), !can, func() { v.saveCommitPatch(commit) })
 	v.compareItems(g, commit)
+	v.bisectItems(g, commit)
 	g.group()
 	g.item(v.text("ref_copy_commit"), false, func() { cx.SetClipboard(commit.Hash) })
 	g.item(v.text("ref_copy_info"), false, func() {
@@ -317,6 +334,12 @@ func (v *View) commitMenu(cx *core.Scope, commit Commit) []core.MenuItem {
 			info += "\n\n" + commit.Body
 		}
 		cx.SetClipboard(info)
+	})
+	v.customCommandItems(g, []string{"commit"}, CustomCommandContext{
+		WorktreePath: v.path,
+		Branch:       v.tracking.Branch,
+		SHA:          commit.Hash,
+		ShortSHA:     commit.Short,
 	})
 	return g.items
 }

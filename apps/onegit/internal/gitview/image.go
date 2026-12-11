@@ -27,6 +27,16 @@ type imagePreview struct {
 	before, after previewImage
 }
 
+// hasBoth reports whether both sides of the image comparison are present.
+func (p *imagePreview) hasBoth() bool {
+	if p == nil {
+		return false
+	}
+	hasBefore := p.before.data != nil || p.before.svg != nil
+	hasAfter := p.after.data != nil || p.after.svg != nil
+	return hasBefore && hasAfter
+}
+
 type previewImage struct {
 	// data is a bitmap's file and svg a drawing's.
 	data []byte

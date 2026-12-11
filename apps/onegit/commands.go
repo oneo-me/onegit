@@ -9,6 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/oneo-me/onegit/apps/onegit/internal/customcmd"
 )
 
 type commandState struct {
@@ -27,18 +28,18 @@ func (s *settings) openCommands() {
 // field.
 func (s *settings) commandTrigger(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
-	hint := ui.Text("⌘F", 11.5, ui.Regular, colors.Muted)
+	hint := ui.Text(cx.KeyLabel("mod+p"), 11.5, ui.Regular, colors.Muted)
 	hint.MaxLines, hint.Style.FlexShrink = 1, core.NoShrink
 	label := ui.Text(s.text("搜索…"), 12, ui.Regular, colors.Muted)
 	label.MaxLines, label.Style.FlexGrow, label.Style.FlexShrink, label.Style.MinWidth = 1, 1, core.Shrink(1), core.Pt(0)
 	return base.Button{Label: s.text("搜索项目与设置"), TestID: "command-trigger", OnPress: func(core.PressEvent) { s.openCommands() },
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Height: core.Pt(28), Padding: core.Symmetric(0, 10),
-			CornerRadius: 8, BorderWidth: 1},
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Height: core.Pt(28), Padding: core.Symmetric(0, 8),
+			FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), CornerRadius: 8, BorderWidth: 1},
 		StyleFunc: func() core.Style {
 			return core.Style{Background: ui.Alpha(colors.Surface(), .5), BorderColor: colors.Border(),
 				Hover: &core.Style{BorderColor: ui.Alpha(colors.Text(), .25)}, FocusVisible: ui.FocusRing(cx, -1)}
 		},
-		Children: []core.Node{ui.Icon(lucide.Search, 16, colors.Muted), label, hint}}
+		Children: []core.Node{ui.Icon(lucide.Search, 14, colors.Muted), label, hint}}
 }
 
 // command is a palette item and what choosing it does.
@@ -58,13 +59,42 @@ func (s *settings) commandItems() []command {
 			func() { s.show("", s.text("语言")) }},
 		{base.CommandItem{ID: "settings/directory", Label: s.text("项目父目录"), Group: settingsGroup, Icon: lucide.Folder(), Keywords: []string{"项目父目录", "路径", "文件夹", "project", "parent", "directory", "folder"}},
 			func() { s.show("", s.text("项目父目录")) }},
+		{base.CommandItem{ID: "projects/add", Label: s.text("添加现有仓库…"), Group: projectsGroup, Icon: lucide.FolderGit(), Keywords: []string{"添加", "仓库", "add", "existing", "repository", "open"}},
+			s.addExistingRepository},
+		{base.CommandItem{ID: "projects/clone", Label: s.text("克隆仓库…"), Group: projectsGroup, Icon: lucide.Download(), Keywords: []string{"克隆", "仓库", "clone", "repository"}},
+			s.openCloneDialog},
+		{base.CommandItem{ID: "projects/init", Label: s.text("初始化仓库…"), Group: projectsGroup, Icon: lucide.FilePlus(), Keywords: []string{"初始化", "新建", "仓库", "init", "initialize", "repository"}},
+			s.openInitDialog},
+		{base.CommandItem{ID: "projects/refresh", Label: s.text("刷新"), Group: projectsGroup, Icon: lucide.RefreshCw(), Keywords: []string{"刷新", "状态", "refresh", "reload", "tracking"}},
+			s.refreshSidebar},
 	}
 	if s.hasRemovedProjects() {
 		items = append(items, command{base.CommandItem{ID: "projects/restore", Label: s.text("恢复已移除的项目"), Group: projectsGroup, Icon: lucide.Folder(),
 			Keywords: []string{"恢复", "移除", "项目", "restore", "removed", "project"}}, s.restoreRemovedProjects})
 	}
+	if s.selectedProject != nil && s.selectedProject.Repository {
+		customGroup := s.text("自定义命令")
+		for _, cmd := range s.enabledRepoCustomCommands() {
+			c := cmd
+			icon := lucide.Terminal()
+			if c.Action == customcmd.ActionURL {
+				icon = lucide.Globe()
+			}
+			items = append(items, command{
+				base.CommandItem{
+					ID:          "customcmd/" + c.ID,
+					Label:       c.Name,
+					Description: c.Script,
+					Group:       customGroup,
+					Icon:        icon,
+					Keywords:    []string{"custom", "command", "自定义", "命令", c.Name},
+				},
+				func() { s.triggerCustomCommand(c) },
+			})
+		}
+	}
 	var projects []command
-	walkProjects(s.projectTree, func(node *projectNode) {
+	s.walkAllProjects(func(node *projectNode) {
 		if !node.Repository || node.Removed {
 			return
 		}
@@ -97,7 +127,7 @@ func (s *settings) activateCommand(id string) {
 	}
 }
 
-// commandPalette searches the projects and settings; ⌘F opens it.
+// commandPalette searches the projects and settings; ⌘P / Ctrl+P opens it.
 func (s *settings) commandPalette(cx *core.Scope) core.Node {
 	items := func() []base.CommandItem {
 		s.track()

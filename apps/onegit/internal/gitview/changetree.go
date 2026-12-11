@@ -76,6 +76,39 @@ func newChangeTree(files []FileChange) changeTree {
 	return t
 }
 
+// newFlatChangeTree lists changed files directly under their area (or root
+// for AreaAll) with their full relative path as their name, without folders.
+func newFlatChangeTree(files []FileChange) changeTree {
+	t := changeTree{nodes: map[string]*changeNode{}}
+	add := func(parent, key string) {
+		if parent == "" {
+			t.roots = append(t.roots, key)
+		} else {
+			t.nodes[parent].children = append(t.nodes[parent].children, key)
+		}
+	}
+	for _, f := range files {
+		parent := areaKeys[f.Area]
+		if parent != "" && t.nodes[parent] == nil {
+			t.nodes[parent] = &changeNode{children: []string{}, area: f.Area}
+			add("", parent)
+		}
+		key := fileKey(f)
+		t.nodes[key] = &changeNode{name: f.Path, file: f}
+		add(parent, key)
+	}
+	if len(t.roots) > 0 && t.nodes[t.roots[0]].area != AreaAll {
+		slices.SortFunc(t.roots, func(a, b string) int { return cmp.Compare(t.nodes[b].area, t.nodes[a].area) })
+		for _, key := range t.roots {
+			n := t.nodes[key]
+			slices.SortFunc(n.children, func(a, b string) int { return cmp.Compare(t.nodes[a].name, t.nodes[b].name) })
+		}
+		return t
+	}
+	slices.SortFunc(t.roots, func(a, b string) int { return cmp.Compare(t.nodes[a].name, t.nodes[b].name) })
+	return t
+}
+
 // compact merges single-directory chains and sorts directories before files.
 func (t changeTree) compact(keys []string) []string {
 	for i, key := range keys {

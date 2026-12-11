@@ -37,7 +37,7 @@ func (v *View) headTarget() (refTarget, bool) {
 }
 
 // branchGroupMenu is the Branches heading's menu: a new branch at the
-// checked out commit, and the stale local branches to delete.
+// checked out commit, stale local branches, bulk actions and sort order.
 func (v *View) branchGroupMenu() []core.MenuItem {
 	t, hasHead := v.headTarget()
 	g := &menuGroups{}
@@ -45,24 +45,49 @@ func (v *View) branchGroupMenu() []core.MenuItem {
 	g.item(v.text("ref_select_stale"), !v.available(), v.openStaleBranches)
 	g.item(v.text("bulk_push_branches"), !v.canSync(), func() { v.openBulk(bulkPushBranches) })
 	g.item(v.text("bulk_delete_branches"), !v.canSync(), func() { v.openBulk(bulkDeleteBranches) })
+	g.group()
+	gfLabel := v.text("gitflow_menu")
+	if !v.repo.gitFlowInit {
+		gfLabel = v.text("gitflow_init_menu")
+	}
+	g.item(gfLabel, !v.canSync(), v.openGitFlow)
+	g.group()
+	g.check(v.text("ref_sort_name"), !v.state.BranchSortDate, false, func() { v.setBranchSortDate(false) })
+	g.check(v.text("ref_sort_date"), v.state.BranchSortDate, false, func() { v.setBranchSortDate(true) })
 	return g.items
 }
 
-// remoteGroupMenu is the Remote branches heading's menu: adding a remote.
+// remoteGroupMenu is the Remote branches heading's menu: adding a remote
+// and sort order.
 func (v *View) remoteGroupMenu() []core.MenuItem {
 	g := &menuGroups{}
 	g.item(v.text("remote_add"), !v.canSync(), func() { v.openRemoteDialog("") })
+	g.group()
+	g.check(v.text("ref_sort_name"), !v.state.BranchSortDate, false, func() { v.setBranchSortDate(false) })
+	g.check(v.text("ref_sort_date"), v.state.BranchSortDate, false, func() { v.setBranchSortDate(true) })
 	return g.items
 }
 
 // tagGroupMenu is the Tags heading's menu: a new tag at the checked out
-// commit.
+// commit, bulk actions, sort order and hiding tags.
 func (v *View) tagGroupMenu() []core.MenuItem {
 	t, hasHead := v.headTarget()
 	g := &menuGroups{}
 	g.item(v.text("ref_new_tag"), !v.canSync() || !hasHead, func() { v.openRefAction(opTag, t) })
 	g.item(v.text("bulk_push_tags"), !v.canSync(), func() { v.openBulk(bulkPushTags) })
 	g.item(v.text("bulk_delete_tags"), !v.canSync(), func() { v.openBulk(bulkDeleteTags) })
+	g.group()
+	g.check(v.text("ref_sort_name"), !v.state.TagSortDate, false, func() { v.setTagSortDate(false) })
+	g.check(v.text("ref_sort_date"), v.state.TagSortDate, false, func() { v.setTagSortDate(true) })
+	g.group()
+	g.check(v.text("hide_tags"), v.tagsHidden(), false, func() { v.setTagsHidden(!v.tagsHidden()) })
+	return g.items
+}
+
+// stashGroupMenu is the Stashes heading's menu: hiding stashes.
+func (v *View) stashGroupMenu() []core.MenuItem {
+	g := &menuGroups{}
+	g.check(v.text("hide_stashes"), v.stashesHidden(), false, func() { v.setStashesHidden(!v.stashesHidden()) })
 	return g.items
 }
 

@@ -82,6 +82,7 @@ func (s *settings) readWorktrees(node *projectNode) {
 			if view := s.gitView(); view.Path() != s.overview.SelectedPath {
 				view.SetPath(s.overview.SelectedPath)
 			}
+			s.refreshSingleProjectTracking(node.Path)
 			s.invalidate()
 		})
 	}()
@@ -120,6 +121,9 @@ func (s *settings) selectWorktree(index int) {
 	s.overview.SelectedPath = s.overview.Worktrees[index].Path
 	s.rememberWorktreeSelection()
 	s.repositoryChanged()
+	if s.selectedProject != nil {
+		s.refreshSingleProjectTracking(s.selectedProject.Path)
+	}
 	s.invalidate()
 }
 

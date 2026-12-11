@@ -82,14 +82,23 @@ func (v *View) allFilesMenu(cx *core.Scope, p *filePane, area Area, key string) 
 	}
 	g.group()
 	if one {
+		if !p.browse && v.opts.OpenExternalDiff != nil {
+			g.item(v.text("open_external_diff"), false, func() { v.launchExternalDiff(p, files[0]) })
+		}
 		g.item(v.text("save_file_as"), false, func() { v.saveFileChange(p, files[0]) })
 		if p == v.history.changes && files[0].Status != 'D' {
 			g.item(v.text("show_in_files"), false, func() { v.showInFiles(files[0].Path) })
 		}
 	}
+	if one && dir == "" && v.repo.usesLFS {
+		g.group()
+		g.item(v.text("lfs_lock_file"), !v.canSync(), func() { v.lfsLockFile(files[0].Path) })
+		g.item(v.text("lfs_unlock_file"), !v.canSync(), func() { v.lfsUnlockFile(files[0].Path, false) })
+	}
 	if len(files) > 0 {
 		g.group()
 		v.copyFileActions(cx, g, p, files)
+		v.customFileCommandItems(g, files)
 	}
 	return g.items
 }

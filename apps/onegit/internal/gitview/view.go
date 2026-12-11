@@ -11,9 +11,12 @@
 package gitview
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +26,30 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
+
+	"github.com/oneo-me/onegit/apps/onegit/internal/gitflow"
+	"github.com/oneo-me/onegit/apps/onegit/internal/gitlfs"
+	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
 )
+
+// CustomCommandItem describes a custom command shown in a context submenu.
+type CustomCommandItem struct {
+	ID   string
+	Name string
+}
+
+// CustomCommandContext supplies target context when running a custom command
+// from a commit, ref, stash, or file context menu.
+type CustomCommandContext struct {
+	WorktreePath  string
+	Branch        string
+	SHA           string
+	ShortSHA      string
+	RefName       string
+	RemoteName    string
+	FilePath      string
+	SelectedFiles []string
+}
 
 // Default widths of the refs pane and the file trees, and their limits; the
 // section keeps at least sectionMinWidth.
@@ -69,6 +95,31 @@ type Options struct {
 	Toaster *ui.Toaster
 	// DialogInset keeps the view's dialogs below the window's title bar.
 	DialogInset core.Points
+	// OpenPatchFile picks a patch file for Apply Patch and returns its name
+	// and contents. Nil uses the platform file picker.
+	OpenPatchFile func() (name string, data []byte, err error)
+	// OpenExternalDiff opens a diff in the user's configured external diff
+	// tool. Nil hides external diff actions.
+	OpenExternalDiff func(leftName string, left []byte, rightName string, right []byte)
+	// OpenExternalMerge opens a conflicted file in the user's configured
+	// external 3-way merge tool. Nil hides external merge actions.
+	OpenExternalMerge func(repoPath, relPath string, base, ours, theirs []byte)
+	// OpenRepository opens another repository path, such as a submodule.
+	// Nil hides Open Submodule.
+	OpenRepository func(path string)
+	// OpenURL opens a web URL such as an issue tracker link. Nil falls back
+	// to Scope.OpenURL.
+	OpenURL func(rawURL string)
+	// LFSRunner overrides the Git LFS runner (for tests). Nil uses gitlfs.ExecRunner{}.
+	LFSRunner gitlfs.Runner
+	// PRClientFactory constructs a hosting.Client for a parsed remote repository.
+	// Nil uses hosting.NewClient(repo, nil).
+	PRClientFactory func(hosting.RepoRef) hosting.Client
+	// CustomCommands returns custom commands matching target ("commit", "branch",
+	// "tag", "ref", "stash", "file"). Nil hides custom command submenus.
+	CustomCommands func(target string) []CustomCommandItem
+	// RunCustomCommand runs the chosen custom command with its target context.
+	RunCustomCommand func(id string, ctx CustomCommandContext)
 	// saveFile injects a save handler in tests so they never open the native
 	// save dialog.
 	saveFile func(title, name string, data []byte) (string, error)
@@ -87,6 +138,30 @@ type State struct {
 	Groups map[string]bool `yaml:"groups,omitempty" json:"groups,omitempty"`
 	// DiffWrap wraps diff and file lines.
 	DiffWrap bool `yaml:"diffWrap,omitempty" json:"diffWrap,omitempty"`
+	// DiffSideBySide shows diffs side by side instead of inline.
+	DiffSideBySide bool `yaml:"diffSideBySide,omitempty" json:"diffSideBySide,omitempty"`
+	// DiffIgnoreWhitespace hides whitespace-only changes in text diffs.
+	DiffIgnoreWhitespace bool `yaml:"diffIgnoreWhitespace,omitempty" json:"diffIgnoreWhitespace,omitempty"`
+	// DiffContextLines is the unchanged lines around changes: 0 uses 3,
+	// negative expands the full file.
+	DiffContextLines int `yaml:"diffContextLines,omitempty" json:"diffContextLines,omitempty"`
+	// ImageDiffSwipe compares images with a draggable curtain instead of
+	// side by side.
+	ImageDiffSwipe bool `yaml:"imageDiffSwipe,omitempty" json:"imageDiffSwipe,omitempty"`
+	// FileListFlat lists changed files as flat paths instead of a tree.
+	FileListFlat bool `yaml:"fileListFlat,omitempty" json:"fileListFlat,omitempty"`
+	// BranchSortDate sorts local and remote branches by latest commit date
+	// instead of name.
+	BranchSortDate bool `yaml:"branchSortDate,omitempty" json:"branchSortDate,omitempty"`
+	// TagSortDate sorts tags by latest commit date instead of name.
+	TagSortDate bool `yaml:"tagSortDate,omitempty" json:"tagSortDate,omitempty"`
+	// HideTags hides the Tags group per worktree path.
+	HideTags map[string]bool `yaml:"hideTags,omitempty" json:"hideTags,omitempty"`
+	// HideStashes hides the Stashes group per worktree path.
+	HideStashes map[string]bool `yaml:"hideStashes,omitempty" json:"hideStashes,omitempty"`
+	// RefFilters holds the refs filtering the commit graph per worktree
+	// path, each as "branches/name", "remotes/name" or "tags/name".
+	RefFilters map[string][]string `yaml:"refFilters,omitempty" json:"refFilters,omitempty"`
 	// UnstagedShare is the share, from 0 to 100, of a worktree's file
 	// lists' height the unstaged files take; zero keeps the default.
 	UnstagedShare float32 `yaml:"unstagedShare,omitempty" json:"unstagedShare,omitempty"`
@@ -120,6 +195,11 @@ type State struct {
 	// Pinned lists the refs pinned in the refs pane, by repository root, as
 	// "branches/name", "remotes/name" or "tags/name".
 	Pinned map[string][]string `yaml:"pinned,omitempty" json:"pinned,omitempty"`
+	// IssueRules holds per-repository custom issue tracker link rules keyed
+	// by repository root path.
+	IssueRules map[string][]hosting.IssueRule `yaml:"issueRules,omitempty" json:"issueRules,omitempty"`
+	// GitFlow remembers Fork's Git Flow finish options.
+	GitFlow GitFlowState `yaml:"gitFlow,omitempty" json:"gitFlow,omitempty"`
 }
 
 // section is what the view shows beside its refs pane.
@@ -172,9 +252,12 @@ type View struct {
 	repo repositoryState
 	// current holds the worktree's staged and unstaged changes, and
 	// messages the commit message typed for each worktree.
-	current  *filePane
-	messages map[string]string
-	history  historyState
+	current            *filePane
+	messages           map[string]string
+	commitInputRef     *core.Ref
+	templateGeneration uint64
+	templateLoadedPath string
+	history            historyState
 	// stash is the hash of the stash chosen in sectionStash, whose files
 	// stashFiles lists.
 	stash       string
@@ -217,9 +300,23 @@ type View struct {
 	stashDeletion stashDeletionDialog
 	// remoteDialog adds or edits a remote, remoteDeletion confirms deleting
 	// one, and stale chooses stale local branches to delete.
-	remoteDialog   remoteDialog
-	remoteDeletion remoteDeletion
-	stale          staleBranches
+	remoteDialog     remoteDialog
+	remoteDeletion   remoteDeletion
+	stale            staleBranches
+	ignoreDialog     ignoreDialog
+	stopTracking     stopTrackingDialog
+	applyPatch       applyPatchDialog
+	activity         *ActivityLog
+	activityUI       activityDialog
+	repoSettings     repoSettingsDialog
+	submoduleAdd     submoduleAddDialog
+	submoduleRemove  submoduleRemoveDialog
+	conflictResolver conflictResolverDialog
+	gitFlowInit      gitFlowInitDialog
+	gitFlow          gitFlowDialog
+	lfs              lfsDialog
+	prs              prsDialog
+	stats            statsDialog
 	// autoFetchPending fetches the remotes chosen for automatic fetching
 	// once the repository read after SetPath finishes.
 	autoFetchPending bool
@@ -247,19 +344,25 @@ type repositoryState struct {
 	// repository main worktree path, shared by all of its worktrees.
 	head      string
 	root      string
+	refs      Refs
 	refTrees  refTrees
 	stashes   []Stash
 	checkouts []Checkout
 	// remoteURLs maps each remote to its fetch URL, and github to whether it
 	// is hosted on GitHub.
-	remoteURLs map[string]string
-	github     map[string]bool
-	operation  Operation
+	remoteURLs  map[string]string
+	github      map[string]bool
+	operation   Operation
+	submodules  []Submodule
+	bisect      BisectState
+	gitFlowCfg  gitflow.Config
+	gitFlowInit bool
+	usesLFS     bool
 }
 
 // New creates a view showing nothing until SetPath.
 func New(opts Options) *View {
-	v := &View{opts: opts, git: opts.Git, state: opts.State, section: sectionCommits, messages: map[string]string{}, syncing: map[string]string{}}
+	v := &View{opts: opts, git: opts.Git, state: opts.State, section: sectionCommits, messages: map[string]string{}, syncing: map[string]string{}, activity: NewActivityLog(maxActivityEntries)}
 	for path, message := range opts.State.Drafts {
 		v.messages[path] = message
 	}
@@ -319,8 +422,222 @@ func (v *View) SetPath(path string) {
 	v.interactive.open, v.bulk.open = false, false
 	v.discardChange = discardChange{}
 	v.remoteDialog.open, v.remoteDeletion.open = false, false
+	v.ignoreDialog.open, v.stopTracking.open, v.applyPatch.open = false, false, false
+	v.repoSettings.open, v.submoduleAdd.open, v.submoduleRemove.open, v.conflictResolver.open = false, false, false, false
+	v.gitFlowInit.open, v.gitFlow.open, v.lfs.open, v.prs.open, v.stats.open = false, false, false, false, false
 	v.stale = staleBranches{generation: v.stale.generation + 1}
+	v.templateLoadedPath = ""
 	v.Reload()
+	v.loadCommitTemplate()
+}
+
+// loadCommitTemplate reads git config commit.template off the engine and
+// prefills the worktree's commit message when its draft is empty.
+func (v *View) loadCommitTemplate() {
+	path := v.path
+	if path == "" || strings.TrimSpace(v.messages[path]) != "" || v.templateLoadedPath == path {
+		return
+	}
+	v.templateGeneration++
+	gen, git := v.templateGeneration, v.git
+	go func() {
+		tmpl, err := git.CommitTemplate(path)
+		if err != nil || tmpl == "" {
+			return
+		}
+		v.dispatch(func() {
+			if gen != v.templateGeneration || v.closed || v.path != path {
+				return
+			}
+			v.templateLoadedPath = path
+			if strings.TrimSpace(v.messages[path]) != "" {
+				return
+			}
+			v.messages[path] = tmpl
+			v.edited()
+			v.invalidate()
+		})
+	}()
+}
+
+// setBranchSortDate sets the Branches & Remote branches sort order and
+// rebuilds the ref trees immediately.
+func (v *View) setBranchSortDate(byDate bool) {
+	if v.state.BranchSortDate == byDate {
+		return
+	}
+	v.state.BranchSortDate = byDate
+	v.rebuildRefTrees()
+	v.saveState()
+	v.invalidate()
+}
+
+// setTagSortDate sets the Tags sort order and rebuilds the ref trees.
+func (v *View) setTagSortDate(byDate bool) {
+	if v.state.TagSortDate == byDate {
+		return
+	}
+	v.state.TagSortDate = byDate
+	v.rebuildRefTrees()
+	v.saveState()
+	v.invalidate()
+}
+
+// rebuildRefTrees re-sorts the cached refs without re-running Git.
+func (v *View) rebuildRefTrees() {
+	trees := newRefTrees(v.repo.refs, v.state.BranchSortDate, v.state.TagSortDate)
+	for remote := range v.repo.remoteURLs {
+		trees.remotes = addRefFolderSorted(trees.remotes, remote, v.state.BranchSortDate)
+	}
+	v.repo.refTrees = trees
+}
+
+// tagsHidden reports whether the Tags group is hidden for the shown worktree.
+func (v *View) tagsHidden() bool {
+	return v.path != "" && v.state.HideTags[v.path]
+}
+
+// setTagsHidden hides or shows the Tags group for the shown worktree.
+func (v *View) setTagsHidden(hidden bool) {
+	if v.path == "" || v.tagsHidden() == hidden {
+		return
+	}
+	m := maps.Clone(v.state.HideTags)
+	if m == nil {
+		m = map[string]bool{}
+	}
+	if hidden {
+		m[v.path] = true
+	} else {
+		delete(m, v.path)
+	}
+	if len(m) == 0 {
+		m = nil
+	}
+	v.state.HideTags = m
+	v.saveState()
+	v.invalidate()
+}
+
+// stashesHidden reports whether the Stashes group is hidden for the shown worktree.
+func (v *View) stashesHidden() bool {
+	return v.path != "" && v.state.HideStashes[v.path]
+}
+
+// setStashesHidden hides or shows the Stashes group for the shown worktree.
+func (v *View) setStashesHidden(hidden bool) {
+	if v.path == "" || v.stashesHidden() == hidden {
+		return
+	}
+	m := maps.Clone(v.state.HideStashes)
+	if m == nil {
+		m = map[string]bool{}
+	}
+	if hidden {
+		m[v.path] = true
+	} else {
+		delete(m, v.path)
+	}
+	if len(m) == 0 {
+		m = nil
+	}
+	v.state.HideStashes = m
+	v.saveState()
+	v.invalidate()
+}
+
+// refFilters returns the ref keys filtering the commit graph for the shown worktree.
+func (v *View) refFilters() []string {
+	if v.path == "" {
+		return nil
+	}
+	return v.state.RefFilters[v.path]
+}
+
+// isRefFiltered reports whether group/name is filtering the commit graph.
+func (v *View) isRefFiltered(group, name string) bool {
+	return slices.Contains(v.refFilters(), group+"/"+name)
+}
+
+// toggleRefFilter adds or removes group/name from the commit graph filter
+// and reloads history.
+func (v *View) toggleRefFilter(group, name string) {
+	if v.path == "" {
+		return
+	}
+	key := group + "/" + name
+	list := append([]string(nil), v.state.RefFilters[v.path]...)
+	if i := slices.Index(list, key); i >= 0 {
+		list = append(list[:i], list[i+1:]...)
+	} else {
+		list = append(list, key)
+	}
+	m := maps.Clone(v.state.RefFilters)
+	if m == nil {
+		m = map[string][]string{}
+	}
+	if len(list) == 0 {
+		delete(m, v.path)
+	} else {
+		m[v.path] = list
+	}
+	if len(m) == 0 {
+		m = nil
+	}
+	v.state.RefFilters = m
+	v.saveState()
+	if v.section != sectionCommits {
+		v.section, v.ref, v.seekChanges = sectionCommits, "", false
+	}
+	v.loadRepository()
+}
+
+// clearRefFilters clears all ref filters for the shown worktree and reloads.
+func (v *View) clearRefFilters() {
+	if v.path == "" || len(v.state.RefFilters[v.path]) == 0 {
+		return
+	}
+	m := maps.Clone(v.state.RefFilters)
+	delete(m, v.path)
+	if len(m) == 0 {
+		m = nil
+	}
+	v.state.RefFilters = m
+	v.saveState()
+	v.loadRepository()
+}
+
+// resolveRefFilters turns saved "group/name" keys into Git ref specs that
+// exist in refs.
+func resolveRefFilters(keys []string, refs Refs) []string {
+	if len(keys) == 0 {
+		return nil
+	}
+	have := func(list []Ref, name string) bool {
+		return slices.ContainsFunc(list, func(r Ref) bool { return r.Name == name })
+	}
+	var specs []string
+	for _, key := range keys {
+		group, name, ok := strings.Cut(key, "/")
+		if !ok {
+			continue
+		}
+		switch group {
+		case "branches":
+			if have(refs.Branches, name) {
+				specs = append(specs, "refs/heads/"+name)
+			}
+		case "remotes":
+			if have(refs.Remotes, name) {
+				specs = append(specs, "refs/remotes/"+name)
+			}
+		case "tags":
+			if have(refs.Tags, name) {
+				specs = append(specs, "refs/tags/"+name)
+			}
+		}
+	}
+	return specs
 }
 
 // Reload rereads the repository, the worktree's changes and the selected
@@ -418,6 +735,8 @@ func (v *View) loadRepository() {
 	v.repo.generation++
 	generation, known, path, git := v.repo.generation, v.repo.signature, v.path, v.git
 	reflog := v.state.ShowReflog
+	branchSortDate, tagSortDate := v.state.BranchSortDate, v.state.TagSortDate
+	filterKeys := append([]string(nil), v.state.RefFilters[path]...)
 	noHistory := v.text("no_history")
 	v.repo.loading = true
 	go func() {
@@ -426,6 +745,11 @@ func (v *View) loadRepository() {
 		var stashes []Stash
 		var remoteURLs map[string]string
 		var operation Operation
+		var submodules []Submodule
+		var bisect BisectState
+		var gitFlowCfg gitflow.Config
+		var gitFlowInit bool
+		var usesLFS bool
 		github := map[string]bool{}
 		_, err := git.Top(path)
 		if err == nil {
@@ -438,6 +762,15 @@ func (v *View) loadRepository() {
 			if err == nil {
 				stashes, err = git.Stashes(path)
 			}
+			if err == nil {
+				submodules, _ = git.Submodules(path)
+				if operation.Kind == OperationBisect {
+					bisect, _ = git.BisectRefs(path)
+					bisect.Active = true
+				}
+				gitFlowCfg, gitFlowInit, _ = gitflow.Status(context.Background(), path)
+				usesLFS = gitlfs.RepoUsesLFS(path)
+			}
 		} else {
 			err = errorText(noHistory)
 		}
@@ -448,9 +781,10 @@ func (v *View) loadRepository() {
 				github[name] = onGitHub(url)
 			}
 		}
-		signature, trees := refsSignature(refs, checkouts, reflog), newRefTrees(refs)
+		filterSpecs := resolveRefFilters(filterKeys, refs)
+		signature, trees := refsSignature(refs, checkouts, reflog, filterSpecs), newRefTrees(refs, branchSortDate, tagSortDate)
 		for remote := range remoteURLs {
-			trees.remotes = addRefFolder(trees.remotes, remote)
+			trees.remotes = addRefFolderSorted(trees.remotes, remote, branchSortDate)
 		}
 		var commits []Commit
 		var head string
@@ -458,10 +792,21 @@ func (v *View) loadRepository() {
 		if reread {
 			if reflog {
 				commits, err = git.Reflog(path)
+			} else if len(filterSpecs) > 0 {
+				commits, err = git.CommitsForRefs(path, filterSpecs)
 			} else {
 				commits, err = git.Commits(path)
 			}
 			head = headCommit(commits)
+			if head == "" {
+				cleanPath := filepath.Clean(filepath.FromSlash(path))
+				for _, c := range checkouts {
+					if filepath.Clean(filepath.FromSlash(c.Path)) == cleanPath {
+						head = c.Head
+						break
+					}
+				}
+			}
 		}
 		v.dispatch(func() {
 			defer v.invalidate()
@@ -484,9 +829,14 @@ func (v *View) loadRepository() {
 				v.repo.signature = ""
 				return
 			}
-			v.repo.err, v.repo.refTrees, v.repo.checkouts, v.repo.stashes = "", trees, checkouts, stashes
+			v.repo.err, v.repo.refs, v.repo.refTrees, v.repo.checkouts, v.repo.stashes = "", refs, trees, checkouts, stashes
 			v.repo.remoteURLs, v.repo.github = remoteURLs, github
 			v.repo.operation = operation
+			v.repo.submodules = submodules
+			v.repo.bisect = bisect
+			v.repo.gitFlowCfg = gitFlowCfg
+			v.repo.gitFlowInit = gitFlowInit
+			v.repo.usesLFS = usesLFS
 			v.keepStash()
 			if reread {
 				v.repo.signature, v.repo.commits, v.repo.head = signature, commits, head
@@ -500,12 +850,19 @@ type errorText string
 
 func (e errorText) Error() string { return string(e) }
 
-// refsSignature describes every ref and checked out commit, which together
-// decide the history.
-func refsSignature(refs Refs, checkouts []Checkout, reflog bool) string {
+// refsSignature describes every ref, ref filter and checked out commit,
+// which together decide the history.
+func refsSignature(refs Refs, checkouts []Checkout, reflog bool, filters []string) string {
 	var b strings.Builder
 	if reflog {
 		b.WriteString("reflog\n")
+	}
+	if len(filters) > 0 {
+		b.WriteString("filter:")
+		for _, f := range filters {
+			b.WriteString(f + "\x00")
+		}
+		b.WriteString("\n")
 	}
 	for _, list := range [][]Ref{refs.Branches, refs.Remotes, refs.Tags} {
 		for _, r := range list {
@@ -543,6 +900,51 @@ func (v *View) Node() core.Node { return core.Func(v.render) }
 func (v *View) render(cx *core.Scope) core.Node {
 	v.Bind(cx)
 	cx.OnKey("mod+shift+f", v.openHistorySearch)
+	cx.OnKeyWith("mod+1", core.KeyOptions{When: core.KeyAlways}, func() {
+		if v.path == "" {
+			return
+		}
+		if v.section == sectionChanges {
+			if v.commitInputRef != nil {
+				v.commitInputRef.Focus()
+			}
+			return
+		}
+		v.section, v.seekChanges = sectionChanges, false
+		v.loadChanges()
+		v.targetChanged()
+	})
+	cx.OnKeyWith("mod+2", core.KeyOptions{When: core.KeyAlways}, func() {
+		if v.path == "" {
+			return
+		}
+		if v.section == sectionCommits {
+			if v.repo.head != "" {
+				v.ref = ""
+				v.revealCommit(v.repo.head)
+				v.invalidate()
+			}
+			return
+		}
+		v.section, v.ref, v.seekChanges = sectionCommits, "", false
+		v.targetChanged()
+	})
+	cx.OnKeyWith("mod+0", core.KeyOptions{When: core.KeyAlways}, func() {
+		if v.path == "" || v.repo.head == "" {
+			return
+		}
+		v.ref = ""
+		v.revealCommit(v.repo.head)
+		v.invalidate()
+	})
+	cx.OnKeyWith("mod+shift+g", core.KeyOptions{When: core.KeyNotEditing}, func() {
+		if !v.canSync() {
+			return
+		}
+		if t, ok := v.headTarget(); ok {
+			v.openRefAction(opTag, t)
+		}
+	})
 	language := core.NewMemo(cx, func() string { v.track(); return v.opts.Language })
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		// The words change with the language, which builds the view again.
@@ -606,6 +1008,11 @@ func (v *View) dialogs(cx *core.Scope) core.Node {
 		v.remoteDeletionDialog(cx), v.staleBranchesDialogView(cx), v.rebaseDialogView(cx), v.resetDialogView(cx),
 		v.cherryPickDialogView(cx), v.revertDialogView(cx), v.pushTagDialogView(cx), v.fileHistoryDialogView(cx),
 		v.blameDialogView(cx), v.historySearchDialogView(cx), v.interactiveRebaseDialogView(cx), v.bulkDialogView(cx),
+		v.ignoreDialogView(cx), v.stopTrackingDialogView(cx), v.applyPatchDialogView(cx),
+		v.activityDialogView(cx), v.repoSettingsDialogView(cx), v.submoduleAddDialogView(cx),
+		v.submoduleRemoveDialogView(cx), v.conflictResolverDialogView(cx),
+		v.gitFlowInitDialogView(cx), v.gitFlowDialogView(cx), v.lfsDialogView(cx),
+		v.prsDialogView(cx), v.statsDialogView(cx),
 	}
 }
 
@@ -615,6 +1022,7 @@ func (v *View) refsKey() string {
 	v.track()
 	var b strings.Builder
 	fmt.Fprint(&b, v.opts.Language, v.path, "\x00", v.state.ShowReflog, len(v.repo.commits), v.compare.from != "", "\x00", v.refFilter, "\x00")
+	fmt.Fprint(&b, v.state.BranchSortDate, v.state.TagSortDate, v.tagsHidden(), v.stashesHidden(), v.refFilters(), v.repo.usesLFS, v.repo.gitFlowInit, "\x00")
 	added, deleted := lineTotals(v.current.changes.Files)
 	fmt.Fprint(&b, added, ",", deleted, "\x00")
 	for _, list := range [][]*refNode{v.repo.refTrees.branches, v.repo.refTrees.remotes, v.repo.refTrees.tags} {
@@ -628,6 +1036,9 @@ func (v *View) refsKey() string {
 	}
 	for _, c := range v.repo.checkouts {
 		b.WriteString(c.Path + c.Branch + c.Head + "\n")
+	}
+	for _, s := range v.repo.submodules {
+		fmt.Fprint(&b, s.Path, " ", s.Commit, " ", s.State, " ", s.URL, "\n")
 	}
 	for name := range v.repo.github {
 		b.WriteString(name + "\n")
@@ -664,7 +1075,11 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 			v.section, v.seekChanges = sectionChanges, false
 			v.loadChanges()
 			v.targetChanged()
-		}, nil, "current-changes"))
+		}, func() []core.MenuItem {
+			g := &menuGroups{}
+			g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
+			return g.items
+		}, "current-changes"))
 	var count core.Node
 	if n := len(v.repo.commits); n > 0 {
 		count = line(strconv.Itoa(n), 11.5, ui.Regular, colors.Muted)
@@ -685,6 +1100,14 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 				v.saveState()
 				v.loadRepository()
 			})
+			g.group()
+			g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
+			g.item(v.text("submodule_add"), !v.canSync(), v.openAddSubmodule)
+			g.item(v.text("stats_menu"), !v.available(), v.openStatsDialog)
+			g.item(v.text("repo_settings_menu"), !v.available(), v.openRepoSettings)
+			g.group()
+			g.check(v.text("hide_tags"), v.tagsHidden(), false, func() { v.setTagsHidden(!v.tagsHidden()) })
+			g.check(v.text("hide_stashes"), v.stashesHidden(), false, func() { v.setStashesHidden(!v.stashesHidden()) })
 			return g.items
 		}, "all-commits"))
 	if v.compare.from != "" {
@@ -723,16 +1146,36 @@ func (v *View) refRowsAll(cx *core.Scope) []core.Node {
 		{"tags", v.text("tags"), lucide.Tag, false, filterRefs(trees.tags, query), v.tagGroupMenu},
 	}
 	for _, g := range groups {
+		if g.key == "tags" && v.tagsHidden() {
+			continue
+		}
 		// A filter hides the groups it empties.
 		if query == "" || len(g.nodes) > 0 {
 			found = true
 			nodes = append(nodes, v.refGroup(cx, g.key, g.label, g.icon, g.open, query != "", g.menu, v.refRows(cx, g.key, query != "", g.nodes, 0)))
 		}
 	}
-	// Stashes show only when there are some.
-	if stashes := filterStashes(v.repo.stashes, query); len(stashes) > 0 {
+	// Stashes show only when there are some and not hidden.
+	if !v.stashesHidden() {
+		if stashes := filterStashes(v.repo.stashes, query); len(stashes) > 0 {
+			found = true
+			nodes = append(nodes, v.refGroup(cx, "stashes", v.text("stashes"), lucide.Archive, true, query != "", v.stashGroupMenu, v.stashRows(cx, stashes)))
+		}
+	}
+	// Submodules show when the repository has any.
+	if subs := filterSubmodules(v.repo.submodules, query); len(subs) > 0 {
 		found = true
-		nodes = append(nodes, v.refGroup(cx, "stashes", v.text("stashes"), lucide.Archive, true, query != "", nil, v.stashRows(cx, stashes)))
+		nodes = append(nodes, v.refGroup(cx, "submodules", v.text("submodules"), lucide.Package, true, query != "", v.submoduleGroupMenu, v.submoduleRows(cx, subs)))
+	}
+	if _, _, hasHost := v.defaultHostingRemote(); hasHost && (query == "" || strings.Contains(strings.ToLower(v.text("prs_title")), strings.ToLower(query))) {
+		found = true
+		nodes = append(nodes, v.sidebarItem(cx, v.text("prs_title"), lucide.GitPullRequest,
+			func() bool { return false }, nil, func(core.PressEvent) { v.openPRsDialog() }, nil, "ref-pull-requests"))
+	}
+	if v.repo.usesLFS && (query == "" || strings.Contains(strings.ToLower(v.text("lfs_title")), strings.ToLower(query))) {
+		found = true
+		nodes = append(nodes, v.sidebarItem(cx, v.text("lfs_title"), lucide.HardDrive,
+			func() bool { return false }, nil, func(core.PressEvent) { v.openLFSDialog() }, nil, "ref-git-lfs"))
 	}
 	if !found {
 		nodes = append(nodes, core.View{Style: core.Style{Padding: core.Symmetric(4, 8)}, Children: []core.Node{muted(cx, v.text("no_results"), 12)}})
@@ -1073,4 +1516,50 @@ func filterCheckouts(checkouts []Checkout, query string) []Checkout {
 // show their option is on.
 func (v *View) iconButton(label string, icon func() *core.SVG, size core.Points, active func() bool, disabled func() bool, press func(), testID string) core.Node {
 	return ui.IconButton{Icon: icon, Label: label, Size: size, IconSize: 16, Selected: active, Disabled: disabled, OnPress: press, TestID: testID}
+}
+
+// customCommandItems appends a Custom Commands submenu to g when Options
+// supplies matching commands for any of targets.
+func (v *View) customCommandItems(g *menuGroups, targets []string, ctx CustomCommandContext) {
+	if v.opts.CustomCommands == nil || v.opts.RunCustomCommand == nil {
+		return
+	}
+	seen := map[string]bool{}
+	var items []core.MenuItem
+	for _, target := range targets {
+		for _, cmd := range v.opts.CustomCommands(target) {
+			if cmd.ID == "" || seen[cmd.ID] {
+				continue
+			}
+			seen[cmd.ID] = true
+			id := cmd.ID
+			c := ctx
+			items = append(items, core.MenuItem{
+				Label:    cmd.Name,
+				OnSelect: func() { v.opts.RunCustomCommand(id, c) },
+			})
+		}
+	}
+	if len(items) == 0 {
+		return
+	}
+	g.group()
+	g.submenu(v.text("custom_commands"), false, items)
+}
+
+// customFileCommandItems appends file-targeted custom commands for files.
+func (v *View) customFileCommandItems(g *menuGroups, files []FileChange) {
+	if len(files) == 0 || v.opts.CustomCommands == nil || v.opts.RunCustomCommand == nil {
+		return
+	}
+	selected := make([]string, 0, len(files))
+	for _, f := range files {
+		selected = append(selected, f.Path)
+	}
+	v.customCommandItems(g, []string{"file"}, CustomCommandContext{
+		WorktreePath:  v.path,
+		Branch:        v.tracking.Branch,
+		FilePath:      files[0].Path,
+		SelectedFiles: selected,
+	})
 }

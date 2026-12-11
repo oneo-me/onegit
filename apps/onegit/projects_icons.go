@@ -15,9 +15,16 @@ import (
 	_ "golang.org/x/image/bmp"
 	_ "golang.org/x/image/webp"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
+
+// emojiDialog chooses an emoji icon for a repository row.
+type emojiDialog struct {
+	open    bool
+	project *projectNode
+}
 
 // Project icons bound the chosen file's size and pixel count.
 const (
@@ -101,6 +108,7 @@ func (s *settings) chooseProjectIcon(node *projectNode) {
 						s.projectIcons = make(map[string][]byte)
 					}
 					node.Icon = filepath.Clean(path)
+					node.Emoji = ""
 					s.projectIcons[node.Icon] = img
 					s.saveSidebarState()
 				}
@@ -110,10 +118,70 @@ func (s *settings) chooseProjectIcon(node *projectNode) {
 	})
 }
 
+// openEmojiPicker shows the emoji picker dialog for node.
+func (s *settings) openEmojiPicker(node *projectNode) {
+	if node == nil || !node.Repository {
+		return
+	}
+	s.emojiDialog = emojiDialog{open: true, project: node}
+	s.invalidate()
+}
+
+// setProjectEmoji sets node's emoji icon, clearing any file icon, and closes
+// the picker.
+func (s *settings) setProjectEmoji(node *projectNode, emoji string) {
+	s.emojiDialog.open = false
+	if node == nil || !node.Repository || emoji == "" {
+		s.invalidate()
+		return
+	}
+	if node.Icon != "" {
+		delete(s.projectIcons, node.Icon)
+		node.Icon = ""
+	}
+	node.Emoji = emoji
+	s.saveSidebarState()
+	s.invalidate()
+}
+
+// emojiDialogView displays NSGo's EmojiPicker in a compact modal dialog.
+func (s *settings) emojiDialogView(cx *core.Scope) core.Node {
+	d := &s.emojiDialog
+	shown := core.NewMemo(cx, func() bool { s.track(); return d.open })
+	content := core.Dynamic(func(cx *core.Scope) core.Node {
+		if !shown.Get() {
+			return nil
+		}
+		return ui.EmojiPicker{
+			TestID:    "emoji-picker",
+			AutoFocus: true,
+			OnSelect: func(e base.Emoji) {
+				s.setProjectEmoji(d.project, e.Emoji)
+			},
+			OnCancel: func() {
+				d.open = false
+				s.invalidate()
+			},
+		}
+	})
+	return ui.Dialog{
+		TestID:       "emoji-dialog",
+		Bare:         true,
+		Inset:        shellInset,
+		Label:        s.text("选择 Emoji"),
+		Open:         func() bool { s.track(); return d.open },
+		OnOpenChange: func(open bool, _ reason) { d.open = open; s.invalidate() },
+		Children:     []core.Node{content},
+	}
+}
+
 // resetProjectIcon returns a project to the placeholder icon.
 func (s *settings) resetProjectIcon(node *projectNode) {
-	delete(s.projectIcons, node.Icon)
+	if node.Icon != "" {
+		delete(s.projectIcons, node.Icon)
+	}
 	node.Icon = ""
+	node.Emoji = ""
 	s.saveSidebarState()
 	s.invalidate()
 }

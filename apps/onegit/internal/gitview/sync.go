@@ -1,6 +1,7 @@
 package gitview
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"maps"
@@ -166,17 +167,30 @@ func (v *View) syncRepository(op, failed string, run func(git Git, path string) 
 }
 
 // write runs a Git write as syncRepository does, then done unless it is nil
-// or the write failed.
+// or the write failed. Every write is recorded in the view's activity log.
 func (v *View) write(op, failed string, run func(git Git, path string) error, done func()) {
 	path := v.path
 	if v.syncing[path] != "" || path == "" {
 		return
 	}
 	v.syncing[path] = op
+	ctx, cancel := context.WithCancel(context.Background())
+	actID := v.activity.Start(op, op, path, cancel)
 	v.invalidate()
-	git := v.git
+	git := v.git.withActivity(ctx, func(args []string, stdout, stderr string, err error) {
+		v.activity.AppendOutput(actID, formatActivityCommand(args, stdout, stderr, err))
+	})
 	go func() {
 		err := run(git, path)
+		cancel()
+		switch {
+		case ctx.Err() == context.Canceled:
+			v.activity.Finish(actID, ActivityCancelled, "")
+		case err != nil:
+			v.activity.Finish(actID, ActivityError, err.Error())
+		default:
+			v.activity.Finish(actID, ActivityOK, "")
+		}
 		v.dispatch(func() {
 			delete(v.syncing, path)
 			if v.closed {
@@ -185,9 +199,9 @@ func (v *View) write(op, failed string, run func(git Git, path string) error, do
 			if v.opts.OnWrite != nil {
 				v.opts.OnWrite(op, path)
 			}
-			if err != nil {
+			if err != nil && ctx.Err() != context.Canceled {
 				v.toast(failed, err)
-			} else if done != nil {
+			} else if err == nil && done != nil {
 				done()
 			}
 			if v.path == path {

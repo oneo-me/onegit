@@ -42,15 +42,37 @@ func (v *View) conflictCount() int {
 }
 
 // operationBanner shows the stopped operation above the section, with the
-// conflicts left and the actions that finish or undo it.
+// conflicts left and the actions that finish or undo it, or the bisect
+// controls during an active bisect.
 func (v *View) operationBanner(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
+	bisectBanner := core.Show{When: func() bool { v.track(); return v.repo.operation.Kind == OperationBisect }, Then: func(cx *core.Scope) core.Node {
+		label := core.Text{Content: v.text("operation_bisect"), MaxLines: 1,
+			Style: core.Style{FontSize: 12.5, FontWeight: ui.Bold, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Text)}
+		hint := core.Text{Content: v.text("bisect_banner_hint"), MaxLines: 1,
+			Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Muted)}
+		disabled := v.is(func() bool { return !v.canSync() })
+		goodBtn := ui.Button{Text: v.text("bisect_good"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "bisect-good",
+			Disabled: disabled, OnPress: func() { v.bisectMark("good", "") }}
+		badBtn := ui.Button{Text: v.text("bisect_bad"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "bisect-bad",
+			Disabled: disabled, OnPress: func() { v.bisectMark("bad", "") }}
+		skipBtn := ui.Button{Text: v.text("bisect_skip"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "bisect-skip",
+			Disabled: disabled, OnPress: func() { v.bisectMark("skip", "") }}
+		resetBtn := ui.Button{Text: v.text("bisect_reset"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "bisect-reset",
+			Disabled: disabled, OnPress: v.bisectReset}
+		bar := row(6, ui.Icon(lucide.Bug, 15, colors.Accent), label, hint, goodBtn, badBtn, skipBtn, resetBtn)
+		bar.TestID = "bisect-banner"
+		bar.Style.Padding = core.Symmetric(6, 8)
+		bar.StyleFunc = func() core.Style { return core.Style{Background: ui.Alpha(colors.Accent(), 0.12)} }
+		edge := core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Accent(), 0.35)} }}
+		return core.View{Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{bar, edge}}
+	}}
 	shown := func() bool {
 		v.track()
 		kind := v.repo.operation.Kind
 		return kind != OperationNone && kind != OperationBisect
 	}
-	return core.Show{When: shown, Then: func(cx *core.Scope) core.Node {
+	stoppedBanner := core.Show{When: shown, Then: func(cx *core.Scope) core.Node {
 		label := core.Text{ContentFunc: func() string { v.track(); return v.operationLabel(v.repo.operation.Kind) }, MaxLines: 1,
 			Style: core.Style{FontSize: 12.5, FontWeight: ui.Bold, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Text)}
 		message := core.Text{ContentFunc: func() string {
@@ -78,6 +100,7 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 		edge := core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.35)} }}
 		return core.View{Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{bar, edge}}
 	}}
+	return core.Group{bisectBanner, stoppedBanner}
 }
 
 // continueOperation finishes the operation that stopped.

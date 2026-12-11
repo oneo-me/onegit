@@ -289,6 +289,13 @@ func (v *View) stashRows(cx *core.Scope, stashes []Stash) []core.Node {
 				g.item(v.text("ref_save_patch"), !can, func() { v.saveStashPatch(s) })
 				g.group()
 				g.item(v.text("delete_ref"), !can, func() { v.openDeleteStash(s) })
+				v.customCommandItems(g, []string{"stash"}, CustomCommandContext{
+					WorktreePath: v.path,
+					Branch:       v.tracking.Branch,
+					SHA:          s.Hash,
+					ShortSHA:     s.Hash[:min(len(s.Hash), 7)],
+					RefName:      s.Name,
+				})
 				return g.items
 			}, "stash-"+s.Hash))
 	}

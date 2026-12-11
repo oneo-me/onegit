@@ -1,6 +1,53 @@
 package gitview
 
-import "bytes"
+import (
+	"bytes"
+	"unicode"
+)
+
+// ignoreWhitespaceBefore aligns lines of before that match after when
+// whitespace is ignored, so a diff between the returned bytes and after
+// hides whitespace-only changes while keeping exact 1:1 line numbers.
+func ignoreWhitespaceBefore(before, after []byte) []byte {
+	if len(before) == 0 || len(after) == 0 {
+		return before
+	}
+	rawA, rawB := bytes.Split(before, []byte("\n")), bytes.Split(after, []byte("\n"))
+	normA, normB := make([][]byte, len(rawA)), make([][]byte, len(rawB))
+	for i, l := range rawA {
+		normA[i] = stripWhitespace(l)
+	}
+	for i, l := range rawB {
+		normB[i] = stripWhitespace(l)
+	}
+	out := make([][]byte, len(rawA))
+	copy(out, rawA)
+	atA, atB := 0, 0
+	for _, h := range lineHunks(normA, normB) {
+		for atA < h.OldStart && atB < h.NewStart {
+			out[atA] = rawB[atB]
+			atA++
+			atB++
+		}
+		atA, atB = h.OldEnd, h.NewEnd
+	}
+	for atA < len(rawA) && atB < len(rawB) {
+		out[atA] = rawB[atB]
+		atA++
+		atB++
+	}
+	return bytes.Join(out, []byte("\n"))
+}
+
+// stripWhitespace removes all Unicode whitespace characters from line.
+func stripWhitespace(line []byte) []byte {
+	return bytes.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, line)
+}
 
 // lineStats counts the lines a shortest edit from before to after adds and
 // deletes, splitting both on \n as Git's line counts do.

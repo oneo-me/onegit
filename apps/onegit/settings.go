@@ -14,6 +14,8 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
+	"github.com/oneo-me/onegit/apps/onegit/internal/customcmd"
+	"github.com/oneo-me/onegit/apps/onegit/internal/exttools"
 	"github.com/oneo-me/onegit/apps/onegit/internal/launchers"
 )
 
@@ -33,6 +35,12 @@ type preferences struct {
 	// the first installed one or launchers.None to hide the button.
 	Terminal string `json:"terminal,omitempty" yaml:"terminal,omitempty"`
 	Editor   string `json:"editor,omitempty" yaml:"editor,omitempty"`
+	// DiffTool and MergeTool choose external diff/merge tools by exttools
+	// preset ID, exttools.CustomID, or empty for none.
+	DiffTool         string `json:"diffTool,omitempty" yaml:"diffTool,omitempty"`
+	DiffToolCommand  string `json:"diffToolCommand,omitempty" yaml:"diffToolCommand,omitempty"`
+	MergeTool        string `json:"mergeTool,omitempty" yaml:"mergeTool,omitempty"`
+	MergeToolCommand string `json:"mergeToolCommand,omitempty" yaml:"mergeToolCommand,omitempty"`
 }
 
 func loadPreferences(path string) (preferences, error) {
@@ -55,7 +63,26 @@ func loadPreferences(path string) (preferences, error) {
 		return preferences{}, fmt.Errorf("unknown language %q", p.Language)
 	}
 	p.Terminal, p.Editor = launchers.Normalize(p.Terminal, launchers.Terminal), launchers.Normalize(p.Editor, launchers.Editor)
+	p.DiffTool = normalizeExternalTool(p.DiffTool, "diff")
+	p.MergeTool = normalizeExternalTool(p.MergeTool, "merge")
 	return p, nil
+}
+
+func normalizeExternalTool(id, kind string) string {
+	if id == "" || id == exttools.CustomID {
+		return id
+	}
+	p, ok := exttools.PresetByID(id)
+	if !ok {
+		return ""
+	}
+	if kind == "diff" && !p.SupportsDiff {
+		return ""
+	}
+	if kind == "merge" && !p.SupportsMerge {
+		return ""
+	}
+	return id
 }
 
 func savePreferences(path string, p preferences) error {
@@ -84,8 +111,22 @@ type settings struct {
 	path              string
 	problem           string
 	choosingIcon      bool
+	choosingFile      bool
 	projectIcons      map[string][]byte
+	projectTracking   map[string]repoTracking
+	trackingVersion   uint64
+	trackingCancel    context.CancelFunc
+	trackingActive    int
+	trackingRev       *core.Signal[int]
 	groupDialog       groupDialog
+	emojiDialog       emojiDialog
+	cloneDialog       cloneDialog
+	initDialog        initDialog
+	customCmdPath     string
+	customCmds        []customcmd.Command
+	customCmdEditor   customCmdEditorState
+	customCmdPrompt   customCmdPromptState
+	customCmdOutput   customCmdOutputState
 	systemLanguage    string
 	// rev counts the changes the window shows while it is built, in cx;
 	// toasts shows the window's toasts and window keeps its frame.
@@ -99,9 +140,16 @@ type settings struct {
 	openPath      func(path string, done func(error))
 	pickDirectory func(o core.PickDirectoriesOptions, done func(path string, err error))
 	pickIcon      func(o core.PickFilesOptions, done func(path string, err error))
+	pickFile      func(o core.PickFilesOptions, done func(path string, err error))
 	runLauncher   func(*exec.Cmd) error
-	// installed lists this computer's launchers once found.
-	installed []launchers.Installed
+	detectTools   func() []exttools.Tool
+	runExtTool    exttools.Runner
+	runCustomCmd  func(ctx context.Context, cmd customcmd.Command, cmdCtx customcmd.Context, opts customcmd.RunOptions) (customcmd.Result, error)
+	openURL       func(url string) error
+	// installed lists this computer's launchers once found; installedTools
+	// lists detected external diff/merge tools.
+	installed      []launchers.Installed
+	installedTools []exttools.Tool
 	// dispatch runs work's results on the engine, as Scope.Post does.
 	dispatch func(func())
 	// lastToast is the last toast shown; groupFrames are where the
@@ -109,7 +157,9 @@ type settings struct {
 	// over.
 	lastToast   ui.ToastContent
 	groupFrames map[string]core.Bounds
+	groupRefs   map[string]*core.Ref
 	dragTarget  string
+	dragProject *projectNode
 }
 
 func newSettings(dir string) *settings {
@@ -118,6 +168,7 @@ func newSettings(dir string) *settings {
 	if dir != "" {
 		s.path = filepath.Join(dir, "config.yaml")
 		s.statePath = filepath.Join(dir, "state.yaml")
+		s.customCmdPath = filepath.Join(dir, "custom_commands.yaml")
 		legacyDir, legacyErr := os.UserConfigDir()
 		if legacyErr == nil {
 			s.values, err = loadOrMigratePreferences(s.path, filepath.Join(legacyDir, "Onegit", "settings.json"))
@@ -128,6 +179,11 @@ func newSettings(dir string) *settings {
 		s.state, stateErr = loadSidebarState(s.statePath)
 		if stateErr != nil {
 			s.stateProblem = s.text("读取状态失败：") + stateErr.Error()
+		}
+		var cmdErr error
+		s.customCmds, cmdErr = customcmd.Load(s.customCmdPath)
+		if cmdErr != nil && err == nil {
+			err = cmdErr
 		}
 	}
 	if err != nil {
@@ -147,6 +203,21 @@ func (s *settings) track() {
 func (s *settings) invalidate() {
 	if s.rev != nil {
 		s.rev.Update(func(n int) int { return n + 1 })
+	}
+}
+
+// trackTracking subscribes a granular binding to ahead/behind count updates
+// without subscribing to full sidebar rebuilds.
+func (s *settings) trackTracking() {
+	if s.trackingRev != nil {
+		s.trackingRev.Get()
+	}
+}
+
+// invalidateTracking notifies granular tracking badge bindings to refresh.
+func (s *settings) invalidateTracking() {
+	if s.trackingRev != nil {
+		s.trackingRev.Update(func(n int) int { return n + 1 })
 	}
 }
 

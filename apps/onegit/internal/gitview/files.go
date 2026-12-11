@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -60,6 +61,8 @@ type filePane struct {
 	fileGeneration uint64
 	// version counts the versions shown, so the diff follows a reread.
 	version int
+	// diffRef drives hunk navigation on the active diff view while mounted.
+	diffRef *diff.Ref
 }
 
 // fileList is a tree of a pane's files. selection holds the rows of an
@@ -112,7 +115,7 @@ func (v *View) clearFiles(p *filePane, reason string) {
 	p.file, p.before, p.after = FileChange{}, nil, nil
 	p.shown = nil
 	p.open = map[string]bool{}
-	arrangeFiles(p)
+	v.arrangeFiles(p)
 }
 
 // loadFiles reads the pane's files for key, then the selected file. The
@@ -143,7 +146,7 @@ func (v *View) loadFiles(p *filePane, key string, read func(Git) (Changes, error
 			} else {
 				p.err, p.changes = "", changes
 			}
-			arrangeFiles(p)
+			v.arrangeFiles(p)
 			v.loadFile(p)
 			if p == v.current && v.seekSection() {
 				v.targetChanged()
@@ -155,10 +158,14 @@ func (v *View) loadFiles(p *filePane, key string, read func(Git) (Changes, error
 	}()
 }
 
-// arrangeFiles rebuilds the tree from the files and keeps the selected one,
-// or chooses the first, revealing it in the tree.
-func arrangeFiles(p *filePane) {
-	p.tree = newChangeTree(p.changes.Files)
+// arrangeFiles rebuilds the tree (or flat list) from the files and keeps
+// the selected one, or chooses the first, revealing it in the tree.
+func (v *View) arrangeFiles(p *filePane) {
+	if v.state.FileListFlat && !p.browse {
+		p.tree = newFlatChangeTree(p.changes.Files)
+	} else {
+		p.tree = newChangeTree(p.changes.Files)
+	}
 	shown := map[string]bool{}
 	for _, key := range p.tree.directories() {
 		if !p.shown[key] && !p.browse {
@@ -341,6 +348,26 @@ func (v *View) filesView(cx *core.Scope, p *filePane, empty string) core.Node {
 		}}
 }
 
+// toggleFileListFlat switches changed-file panes between directory tree
+// and flat path list, persisting the choice.
+func (v *View) toggleFileListFlat() {
+	v.state.FileListFlat = !v.state.FileListFlat
+	for _, pane := range []*filePane{v.current, v.history.changes, v.stashFiles, v.compare.files} {
+		if pane != nil {
+			v.arrangeFiles(pane)
+		}
+	}
+	v.saveState()
+	v.invalidate()
+}
+
+// fileListModeButton is the compact toggle switching between directory tree
+// and flat path list.
+func (v *View) fileListModeButton() core.Node {
+	return v.iconButton(v.text("file_list_flat"), lucide.List, 22,
+		func() bool { v.track(); return v.state.FileListFlat }, nil, v.toggleFileListFlat, "file-list-mode")
+}
+
 // fileTree lists the pane's files. A worktree's unstaged files show above
 // its staged ones, which a commit's message follows.
 func (v *View) fileTree(cx *core.Scope, p *filePane, empty string) core.Node {
@@ -350,7 +377,20 @@ func (v *View) fileTree(cx *core.Scope, p *filePane, empty string) core.Node {
 		var node core.Node
 		cx.Untrack(func() {
 			if !areas {
-				node = v.fileList(cx, p, AreaAll, empty)
+				list := v.fileList(cx, p, AreaAll, empty)
+				if p.browse {
+					node = list
+					return
+				}
+				colors := ui.ColorsOf(cx)
+				title := line(v.text("files"), 12, ui.Bold, colors.Muted)
+				title.Style.FlexGrow = 1
+				count := core.Text{ContentFunc: func() string { v.track(); return strconv.Itoa(len(p.changes.Files)) }, MaxLines: 1,
+					Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)}
+				header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
+					Padding: core.Edges{Top: 6, Right: 10, Bottom: 4, Left: 14}, FlexShrink: core.NoShrink},
+					Children: []core.Node{title, count, v.fileListModeButton()}}
+				node = core.View{Style: ui.FillRest, Children: []core.Node{header, list}}
 				return
 			}
 			lists := ui.ResizablePanelGroup{Axis: base.Vertical, Style: ui.FillRest,
@@ -514,7 +554,7 @@ func (v *View) fileContent(cx *core.Scope, p *filePane) core.Node {
 		case p.text != nil:
 			return fmt.Sprint("text:", fileKey(p.file), p.file.Status == 'U')
 		case p.preview != nil:
-			return fmt.Sprint("preview:", fileKey(p.file), p.version)
+			return fmt.Sprint("preview:", fileKey(p.file), p.version, v.state.ImageDiffSwipe)
 		case p.note != "":
 			return "note:" + p.note
 		case p.fileLoading || p.loading && !p.loaded:
@@ -557,20 +597,56 @@ func (v *View) fileContent(cx *core.Scope, p *filePane) core.Node {
 // lines staged, unstaged or discarded when it is a worktree's.
 func (v *View) diffView(cx *core.Scope, p *filePane) core.Node {
 	ref := &diff.Ref{}
-	view := uidiff.View{Ref: ref, Unified: true, Selectable: true, TestID: "diff", Language: p.file.Path,
-		OldValue: func() string { v.track(); return string(p.before) },
+	p.diffRef = ref
+	cx.Cleanup(func() {
+		if p.diffRef == ref {
+			p.diffRef = nil
+		}
+	})
+	cx.OnKeyWith("mod+up", core.KeyOptions{When: core.KeyNotEditing}, func() {
+		ref.PreviousHunk()
+	})
+	cx.OnKeyWith("mod+down", core.KeyOptions{When: core.KeyNotEditing}, func() {
+		ref.NextHunk()
+	})
+	view := uidiff.View{Ref: ref, Selectable: true, TestID: "diff", Language: p.file.Path,
+		UnifiedFunc: func() bool { v.track(); return !v.state.DiffSideBySide },
+		OldValue: func() string {
+			v.track()
+			if v.state.DiffIgnoreWhitespace {
+				return string(ignoreWhitespaceBefore(p.before, p.after))
+			}
+			return string(p.before)
+		},
 		NewValue: func() string { v.track(); return string(p.after) },
 		Style:    ui.FillRest}
-	if v.state.DiffWrap {
-		view.SoftWrap = true
-	}
 	if p.file.Area != AreaAll {
 		view.RenderRegionActions = func(cx *core.Scope, r diff.Region) core.Node { return v.regionActions(cx, p, r) }
 	}
-	wrap := core.NewMemo(cx, func() bool { v.track(); return v.state.DiffWrap })
+	type diffOpts struct {
+		wrap    bool
+		context int
+	}
+	opts := core.NewMemo(cx, func() diffOpts {
+		v.track()
+		return diffOpts{wrap: v.state.DiffWrap, context: v.state.DiffContextLines}
+	})
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		view.SoftWrap = wrap.Get()
-		return view
+		o := opts.Get()
+		cur := view
+		cur.SoftWrap = o.wrap
+		if o.context < 0 {
+			cur.ExpandAll = true
+			cur.ContextLines = 0
+		} else {
+			cur.ExpandAll = false
+			if o.context == 0 {
+				cur.ContextLines = 3
+			} else {
+				cur.ContextLines = o.context
+			}
+		}
+		return cur
 	})
 }
 
@@ -587,36 +663,208 @@ func (v *View) textView(cx *core.Scope, p *filePane) core.Node {
 	if p.file.Status != 'U' {
 		return view
 	}
-	hint := core.View{Style: core.Style{Padding: core.Symmetric(4, 8), FlexShrink: core.NoShrink},
+	hintLabel := line(v.text("conflict_hint"), 12, ui.Regular, colors.Muted)
+	hintLabel.Style.FlexGrow = 1
+	hintChildren := []core.Node{
+		hintLabel,
+		ui.Button{Text: v.text("resolve_conflicts_btn"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "resolve-conflicts-btn",
+			Disabled: v.is(func() bool { return !v.canStage() }),
+			OnPress:  func() { v.openConflictResolver(p.changes.Top, p.file.Path) }},
+	}
+	if v.opts.OpenExternalMerge != nil {
+		hintChildren = append(hintChildren, ui.Button{
+			Text: v.text("open_external_merge"), Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
+			TestID: "external-merge-btn",
+			OnPress: func() {
+				v.launchExternalMerge(p.changes.Top, p.file.Path)
+			},
+		})
+	}
+	hint := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Padding: core.Symmetric(4, 8), FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.08)} },
-		Children:  []core.Node{muted(cx, v.text("conflict_hint"), 12)}}
+		Children:  hintChildren}
 	return core.View{Style: ui.FillRest, Children: []core.Node{hint, view}}
 }
 
+// diffContextLabel returns the short label for the active context line setting.
+func (v *View) diffContextLabel() string {
+	switch v.state.DiffContextLines {
+	case -1:
+		return v.text("diff_context_all")
+	case 6:
+		return "6"
+	case 12:
+		return "12"
+	default:
+		return "3"
+	}
+}
+
+// setDiffContext persists the chosen diff context setting.
+func (v *View) setDiffContext(lines int) {
+	if lines == 3 {
+		lines = 0
+	}
+	if v.state.DiffContextLines == lines {
+		return
+	}
+	v.state.DiffContextLines = lines
+	v.saveState()
+	v.invalidate()
+}
+
 // fileHeader names the selected file, whose path can be selected and
-// copied, and toggles line wrapping; the tree already counts its changed
-// lines.
+// copied, and offers diff layout, context, whitespace, hunk navigation,
+// image comparison and line-wrapping controls.
 func (v *View) fileHeader(cx *core.Scope, p *filePane) core.Node {
 	colors := ui.ColorsOf(cx)
 	name := core.Text{ContentFunc: func() string { v.track(); return p.path }, MaxLines: 1, Selectable: core.SelectableOn,
 		Style: core.Style{FontSize: 13, FontWeight: ui.Bold, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Text)}
+	diffControls := core.Show{When: func() bool { v.track(); return p.compared }, Then: func(cx *core.Scope) core.Node {
+		prevHunk := v.iconButton(v.text("diff_prev_hunk"), lucide.ChevronUp, 26, nil, nil, func() {
+			if p.diffRef != nil {
+				p.diffRef.PreviousHunk()
+			}
+		}, "diff-prev-hunk")
+		nextHunk := v.iconButton(v.text("diff_next_hunk"), lucide.ChevronDown, 26, nil, nil, func() {
+			if p.diffRef != nil {
+				p.diffRef.NextHunk()
+			}
+		}, "diff-next-hunk")
+		contextBtn := base.Button{Label: v.text("diff_context"), TestID: "diff-context",
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 3, Height: core.Pt(26),
+				Padding: core.Symmetric(0, 7), CornerRadius: 6, BorderWidth: 1, FlexShrink: core.NoShrink},
+			StyleFunc: func() core.Style {
+				return core.Style{BorderColor: colors.Border(), Hover: &core.Style{Background: colors.Hover()}, Active: &core.Style{Background: colors.Pressed()}}
+			},
+			OnPress: func(e core.PressEvent) {
+				cur := v.state.DiffContextLines
+				if cur == 0 {
+					cur = 3
+				}
+				g := &menuGroups{}
+				for _, opt := range []struct {
+					lines int
+					label string
+				}{
+					{3, v.text("diff_context_3")},
+					{6, v.text("diff_context_6")},
+					{12, v.text("diff_context_12")},
+					{-1, v.text("diff_context_full")},
+				} {
+					lines := opt.lines
+					g.check(opt.label, cur == lines, false, func() { v.setDiffContext(lines) })
+				}
+				v.popup(cx, e.PagePosition, g.items)
+			},
+			Children: []core.Node{
+				ui.Icon(lucide.UnfoldVertical, 13, colors.Muted),
+				core.Text{ContentFunc: func() string { v.track(); return v.diffContextLabel() }, MaxLines: 1,
+					Style: core.Style{FontSize: 11.5}, StyleFunc: ui.Colored(colors.Text)},
+			}}
+		ignoreWS := v.iconButton(v.text("diff_ignore_whitespace"), lucide.Space, 26,
+			func() bool { v.track(); return v.state.DiffIgnoreWhitespace }, nil, func() {
+				v.state.DiffIgnoreWhitespace = !v.state.DiffIgnoreWhitespace
+				v.saveState()
+				v.invalidate()
+			}, "diff-ignore-ws")
+		inlineBtn := v.iconButton(v.text("diff_inline"), lucide.Rows2, 26,
+			func() bool { v.track(); return !v.state.DiffSideBySide }, nil, func() {
+				if v.state.DiffSideBySide {
+					v.state.DiffSideBySide = false
+					v.saveState()
+					v.invalidate()
+				}
+			}, "diff-inline")
+		splitBtn := v.iconButton(v.text("diff_split"), lucide.Columns2, 26,
+			func() bool { v.track(); return v.state.DiffSideBySide }, nil, func() {
+				if !v.state.DiffSideBySide {
+					v.state.DiffSideBySide = true
+					v.saveState()
+					v.invalidate()
+				}
+			}, "diff-split")
+		controls := []core.Node{prevHunk, nextHunk, contextBtn, ignoreWS, inlineBtn, splitBtn}
+		if v.opts.OpenExternalDiff != nil {
+			controls = append(controls, v.iconButton(v.text("open_external_diff"), lucide.ExternalLink, 26, nil, nil, func() {
+				v.launchExternalDiff(p, p.file)
+			}, "diff-external"))
+		}
+		r := row(2, controls...)
+		r.Style.FlexShrink = core.NoShrink
+		return r
+	}}
+	imageControls := core.Show{When: func() bool { v.track(); return !p.browse && p.preview != nil && p.preview.hasBoth() }, Then: func(cx *core.Scope) core.Node {
+		sideBtn := v.iconButton(v.text("image_side_by_side"), lucide.Columns2, 26,
+			func() bool { v.track(); return !v.state.ImageDiffSwipe }, nil, func() {
+				if v.state.ImageDiffSwipe {
+					v.state.ImageDiffSwipe = false
+					v.saveState()
+					v.invalidate()
+				}
+			}, "image-side-by-side")
+		swipeBtn := v.iconButton(v.text("image_swipe"), lucide.SlidersHorizontal, 26,
+			func() bool { v.track(); return v.state.ImageDiffSwipe }, nil, func() {
+				if !v.state.ImageDiffSwipe {
+					v.state.ImageDiffSwipe = true
+					v.saveState()
+					v.invalidate()
+				}
+			}, "image-swipe")
+		r := row(2, sideBtn, swipeBtn)
+		r.Style.FlexShrink = core.NoShrink
+		return r
+	}}
 	wrap := core.Show{When: func() bool { v.track(); return p.compared || p.text != nil }, Then: func(cx *core.Scope) core.Node {
-		return v.iconButton(v.text("wrap_lines"), lucide.TextWrap, 28, func() bool { v.track(); return v.state.DiffWrap }, nil, func() {
+		return v.iconButton(v.text("wrap_lines"), lucide.TextWrap, 26, func() bool { v.track(); return v.state.DiffWrap }, nil, func() {
 			v.state.DiffWrap = !v.state.DiffWrap
 			v.saveState()
 			v.invalidate()
 		}, "wrap-lines")
 	}}
-	bar := row(8, name, wrap)
+	bar := row(6, name, diffControls, imageControls, wrap)
 	bar.Style.Height, bar.Style.FlexShrink, bar.Style.Padding = core.Pt(36), core.NoShrink, core.Edges{Left: 12, Right: 8}
 	return core.Group{bar, hairline(cx)}
 }
 
-// imageComparison shows an image's versions side by side, each scaled down
-// to fit its half, or the one version an addition or deletion has; labels
-// names each version.
+// imageComparison shows an image's versions side by side or with a draggable
+// swipe curtain when both versions exist and Swipe mode is enabled.
 func (v *View) imageComparison(cx *core.Scope, p *imagePreview, labels bool) core.Node {
 	colors := ui.ColorsOf(cx)
+	pictureOf := func(side previewImage, label string) core.Node {
+		if side.svg != nil {
+			return core.Icon{SVG: side.svg, Label: label, Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}}
+		}
+		return core.Image{Source: core.ImageSource{Data: side.data}, ResizeMode: core.Contain, Label: label,
+			Style: core.Style{Width: core.Pct(100), Height: core.Pct(100), MaxWidth: core.Pt(core.Points(side.width)), MaxHeight: core.Pt(core.Points(side.height))}}
+	}
+	if labels && p.hasBoth() && v.state.ImageDiffSwipe {
+		pos := core.NewSignal[float32](cx, 50)
+		w := max(p.before.width, p.after.width)
+		h := max(p.before.height, p.after.height)
+		ratio := float32(3.0 / 2)
+		if w > 0 && h > 0 {
+			ratio = min(max(float32(w)/float32(h), 0.3), 4.0)
+		}
+		sideFrame := func(side previewImage, label string) core.Node {
+			return core.View{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(8)},
+				StyleFunc: func() core.Style { return core.Style{Background: colors.Inset()} },
+				Children:  []core.Node{pictureOf(side, label)}}
+		}
+		compare := ui.ImageCompare{
+			Before:      sideFrame(p.before, v.text("image_before")),
+			After:       sideFrame(p.after, v.text("image_after")),
+			Position:    pos.Get,
+			OnChange:    pos.Set,
+			BeforeLabel: v.text("image_before"),
+			AfterLabel:  v.text("image_after"),
+			Label:       v.text("image_swipe"),
+			AspectRatio: ratio,
+			TestID:      "image-compare",
+			Style:       core.Style{Width: core.Pct(100), MaxHeight: core.Pct(100)},
+		}
+		return core.View{Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(12)}), Children: []core.Node{compare}}
+	}
 	var sides []core.Node
 	for _, side := range []struct {
 		label string
@@ -633,13 +881,7 @@ func (v *View) imageComparison(cx *core.Scope, p *imagePreview, labels bool) cor
 		}
 		size := line(fmt.Sprintf("%d × %d", side.image.width, side.image.height), 12, ui.Regular, colors.Muted)
 		size.Style.FlexShrink = core.NoShrink
-		var picture core.Node
-		if side.image.svg != nil {
-			picture = core.Icon{SVG: side.image.svg, Label: side.label, Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}}
-		} else {
-			picture = core.Image{Source: core.ImageSource{Data: side.image.data}, ResizeMode: core.Contain, Label: side.label,
-				Style: core.Style{Width: core.Pct(100), Height: core.Pct(100), MaxWidth: core.Pt(core.Points(side.image.width)), MaxHeight: core.Pt(core.Points(side.image.height))}}
-		}
+		picture := pictureOf(side.image, side.label)
 		frame := core.View{Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Padding: core.All(8), CornerRadius: 8}),
 			StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Text(), 0.04)} },
 			Children:  []core.Node{picture}}

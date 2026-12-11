@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/diff"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
@@ -207,7 +209,11 @@ func (v *View) areaList(cx *core.Scope, p *filePane, area Area) core.Node {
 	title.Style.FlexGrow = 1
 	count := core.Text{ContentFunc: func() string { v.track(); return strconv.Itoa(len(areaFiles(p, area))) }, MaxLines: 1,
 		Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)}
-	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Padding: core.Edges{Top: 8, Right: 18, Bottom: 4, Left: 18}, FlexShrink: core.NoShrink},
+	headerChildren := []core.Node{title, count}
+	if area == AreaUnstaged {
+		headerChildren = append(headerChildren, v.fileListModeButton())
+	}
+	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Padding: core.Edges{Top: 8, Right: 12, Bottom: 4, Left: 18}, FlexShrink: core.NoShrink},
 		TestID: "area-" + strconv.Itoa(int(area)),
 		OnContextMenu: v.menuOn(cx, func() []core.MenuItem {
 			files := areaFiles(p, area)
@@ -218,10 +224,12 @@ func (v *View) areaList(cx *core.Scope, p *filePane, area Area) core.Node {
 			} else {
 				g.item(v.text("stage_all"), disabled, func() { v.stageFiles(area, files) })
 				g.item(v.text("discard_all"), disabled, func() { v.askDiscard(files) })
+				g.group()
+				g.item(v.text("apply_patch"), !v.canSync(), v.openApplyPatch)
 			}
 			return g.items
 		}),
-		Children: []core.Node{title, count}}
+		Children: headerChildren}
 	return core.View{Style: ui.FillRest, Children: []core.Node{header, v.fileList(cx, p, area, "")}}
 }
 
@@ -242,10 +250,28 @@ func (v *View) filesMenu(cx *core.Scope, p *filePane, area Area, key string) []c
 	}
 	if len(conflicts) > 0 {
 		g.group()
-		g.submenu(v.text("resolve_conflict"), !v.canStage(), []core.MenuItem{
+		resolveItems := []core.MenuItem{
 			{Label: v.text("resolve_ours"), Disabled: !v.canStage(), OnSelect: func() { v.resolveConflicts(conflicts, ConflictOurs) }},
 			{Label: v.text("resolve_theirs"), Disabled: !v.canStage(), OnSelect: func() { v.resolveConflicts(conflicts, ConflictTheirs) }},
-		})
+		}
+		if len(conflicts) == 1 {
+			c := conflicts[0]
+			resolveItems = append([]core.MenuItem{
+				{Label: v.text("resolve_conflicts_btn"), Disabled: !v.canStage(), OnSelect: func() { v.openConflictResolver(p.changes.Top, c.Path) }},
+				{Separator: true},
+			}, resolveItems...)
+			if v.opts.OpenExternalMerge != nil {
+				resolveItems = append(resolveItems, core.MenuItem{Separator: true}, core.MenuItem{
+					Label:    v.text("open_external_merge"),
+					OnSelect: func() { v.launchExternalMerge(p.changes.Top, c.Path) },
+				})
+			}
+		}
+		g.submenu(v.text("resolve_conflict"), !v.canStage(), resolveItems)
+	}
+	if one && v.opts.OpenExternalDiff != nil && files[0].Status != 'U' {
+		g.group()
+		g.item(v.text("open_external_diff"), false, func() { v.launchExternalDiff(p, files[0]) })
 	}
 	g.group()
 	if area == AreaStaged {
@@ -262,9 +288,20 @@ func (v *View) filesMenu(cx *core.Scope, p *filePane, area Area, key string) []c
 	}
 	g.group()
 	g.item(v.textf("stash_files", map[string]any{"Count": len(files)}), disabled, func() { v.openStashFiles(files) })
+	g.group()
+	v.ignoreItems(g, files, dir)
+	if tracked := trackedFiles(files); len(tracked) > 0 {
+		g.item(v.text("stop_tracking"), !v.canStage(), func() { v.askStopTracking(tracked) })
+	}
+	if one && dir == "" && v.repo.usesLFS {
+		g.group()
+		g.item(v.text("lfs_lock_file"), !v.canSync(), func() { v.lfsLockFile(files[0].Path) })
+		g.item(v.text("lfs_unlock_file"), !v.canSync(), func() { v.lfsUnlockFile(files[0].Path, false) })
+	}
 	if len(files) > 0 {
 		g.group()
 		v.copyFileActions(cx, g, p, files)
+		v.customFileCommandItems(g, files)
 	}
 	return g.items
 }
@@ -398,15 +435,115 @@ func (v *View) discardDialog(cx *core.Scope) core.Node {
 		}})
 }
 
+// subjectLength returns the rune count of the first line of message.
+func subjectLength(message string) int {
+	first, _, _ := strings.Cut(message, "\n")
+	return utf8.RuneCountInString(first)
+}
+
+// recentCommitMessages returns up to limit unique non-empty commit messages
+// from the repository's history, newest first.
+func (v *View) recentCommitMessages(limit int) []Commit {
+	var out []Commit
+	seen := map[string]bool{}
+	for _, c := range v.repo.commits {
+		if strings.TrimSpace(c.Subject) == "" {
+			continue
+		}
+		full := c.Subject
+		if c.Body != "" {
+			full = c.Subject + "\n\n" + c.Body
+		}
+		if seen[full] {
+			continue
+		}
+		seen[full] = true
+		out = append(out, c)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// truncateLabel shortens s to at most maxRunes runes, appending an ellipsis.
+func truncateLabel(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes-1]) + "…"
+}
+
 // commitBox takes the message of a commit of the staged changes, which
 // ⌘Return or its button records. It can amend the checked out commit
 // instead, or commit and push in one action.
 func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
+	colors := ui.ColorsOf(cx)
+	inputRef := &core.Ref{}
+	v.commitInputRef = inputRef
+	cx.Cleanup(func() {
+		if v.commitInputRef == inputRef {
+			v.commitInputRef = nil
+		}
+	})
 	staged := func() int { return len(areaFiles(p, AreaStaged)) }
 	ready := func() bool {
 		return (staged() > 0 || v.amend) && strings.TrimSpace(v.messages[v.path]) != "" && v.canSync()
 	}
-	message := ui.Input{Multiline: true, Label: v.text("commit_message_label"), Placeholder: v.text("commit_placeholder"), TestID: "commit-message",
+	recentBtn := base.Button{Label: v.text("recent_commit_messages"), TestID: "recent-commit-messages",
+		Disabled: v.is(func() bool { return len(v.recentCommitMessages(1)) == 0 }),
+		Style: core.Style{Width: core.Pt(22), Height: core.Pt(22), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			CornerRadius: 5, FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			return core.Style{Hover: &core.Style{Background: colors.Hover()}, Active: &core.Style{Background: colors.Pressed()},
+				Disabled: &core.Style{Opacity: core.Alpha(0.4)}}
+		},
+		OnPress: func(e core.PressEvent) {
+			commits := v.recentCommitMessages(10)
+			if len(commits) == 0 {
+				return
+			}
+			g := &menuGroups{}
+			for _, c := range commits {
+				full := c.Subject
+				if c.Body != "" {
+					full = c.Subject + "\n\n" + c.Body
+				}
+				g.item(truncateLabel(c.Subject, 60), false, func() {
+					v.messages[v.path] = full
+					v.scheduleDraftSave()
+					v.edited()
+					v.invalidate()
+				})
+			}
+			v.popup(cx, e.PagePosition, g.items)
+		},
+		Children: []core.Node{ui.Icon(lucide.Clock, 13, colors.Muted)}}
+	subjectCount := core.Text{TestID: "commit-subject-count", MaxLines: 1,
+		ContentFunc: func() string {
+			v.watch()
+			n := subjectLength(v.messages[v.path])
+			if n == 0 {
+				return ""
+			}
+			return strconv.Itoa(n)
+		},
+		Style: core.Style{FontSize: 11, FontVariant: core.FontTabularNums, FlexShrink: core.NoShrink},
+		StyleFunc: func() core.Style {
+			v.watch()
+			n := subjectLength(v.messages[v.path])
+			switch {
+			case n > 72:
+				return core.Style{Color: colors.Danger(), FontWeight: ui.Bold}
+			case n > 50:
+				return core.Style{Color: colors.Warn(), FontWeight: ui.Medium}
+			default:
+				return core.Style{Color: colors.Muted()}
+			}
+		}}
+	topRow := row(6, recentBtn, ui.Spacer{}, subjectCount)
+	message := ui.Input{Ref: inputRef, Multiline: true, Label: v.text("commit_message_label"), Placeholder: v.text("commit_placeholder"), TestID: "commit-message",
 		Value: func() string { v.watch(); return v.messages[v.path] },
 		OnChange: func(s string) {
 			v.messages[v.path] = s
@@ -417,6 +554,11 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 	cx.OnKeyWith("mod+enter", core.KeyOptions{When: core.KeyAlways}, func() {
 		if ready() {
 			v.commit(false)
+		}
+	})
+	cx.OnKeyWith("mod+shift+enter", core.KeyOptions{When: core.KeyAlways}, func() {
+		if ready() && v.tracking.Branch != "" {
+			v.commit(true)
 		}
 	})
 	amend := ui.Checkbox{Text: v.text("amend_last_commit"), TestID: "amend", Checked: func() bool { v.track(); return v.amend }, OnChange: func(on bool) {
@@ -448,7 +590,7 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 		}
 		return row(4, b, push)
 	})
-	return core.View{Style: core.Style{Gap: 8, Padding: core.All(8), FlexShrink: core.NoShrink}, Children: []core.Node{message, amend, buttons}}
+	return core.View{Style: core.Style{Gap: 6, Padding: core.All(8), FlexShrink: core.NoShrink}, Children: []core.Node{topRow, message, amend, buttons}}
 }
 
 // headMessage is the checked out commit's message, which amending offers.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -23,7 +24,7 @@ func testGit(t *testing.T, args ...string) {
 }
 
 func TestScanProjects(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +33,7 @@ func TestScanProjects(t *testing.T) {
 	testGit(t, "-C", repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
 	linked := filepath.Join(root, "linked")
 	testGit(t, "-C", repo, "worktree", "add", "--detach", linked)
-	moduleSource := t.TempDir()
+	moduleSource := tempDir(t)
 	testGit(t, "init", moduleSource)
 	testGit(t, "-C", moduleSource, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
 	testGit(t, "-C", repo, "-c", "protocol.file.allow=always", "submodule", "add", moduleSource, "module")
@@ -49,7 +50,10 @@ func TestScanProjects(t *testing.T) {
 		}
 	}
 	if err := os.Symlink(root, filepath.Join(root, "loop")); err != nil {
-		t.Fatal(err)
+		if runtime.GOOS != "windows" {
+			t.Fatal(err)
+		}
+		t.Logf("skipping symlink loop check on Windows without symlink privilege: %v", err)
 	}
 	// Environment overrides must not cause every directory to become a repo.
 	t.Setenv("GIT_DIR", filepath.Join(repo, ".git"))
@@ -139,7 +143,7 @@ func TestProjectTreeInteraction(t *testing.T) {
 }
 
 func TestProjectContextMenu(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +178,7 @@ func TestProjectContextMenu(t *testing.T) {
 
 	app.RightClick("id:project:" + alpha)
 	menu := popupLabels(app)
-	if len(menu) != 8 || menu[0] != "Open Folder" || menu[1] != "-" || menu[2] != "Pin Project" || menu[3] != "Move to Group" || menu[4] != "-" || menu[5] != "Choose Icon…" || menu[6] != "-" || menu[7] != "Remove Project" {
+	if len(menu) != 9 || menu[0] != "Open Folder" || menu[1] != "-" || menu[2] != "Pin Project" || menu[3] != "Move to Group" || menu[4] != "-" || menu[5] != "Choose Icon…" || menu[6] != "Choose Emoji…" || menu[7] != "-" || menu[8] != "Remove Project" {
 		t.Fatalf("project menu: %q", menu)
 	}
 	app.ChoosePopup("Remove Project")
@@ -232,7 +236,7 @@ func TestProjectContextMenu(t *testing.T) {
 }
 
 func TestScanCompletionIgnoresOldDirectory(t *testing.T) {
-	s := &settings{values: preferences{ProjectParentDir: t.TempDir()}}
+	s := &settings{values: preferences{ProjectParentDir: tempDir(t)}}
 	testGit(t, "init", s.values.ProjectParentDir)
 	callbacks := make(chan func(), 2)
 	s.dispatch = func(fn func()) { callbacks <- fn }

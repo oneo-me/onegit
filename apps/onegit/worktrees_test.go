@@ -12,7 +12,7 @@ import (
 )
 
 func TestWorktreeList(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestWorktreeList(t *testing.T) {
 }
 
 func TestBareWorktreeList(t *testing.T) {
-	repo := filepath.Join(t.TempDir(), "bare.git")
+	repo := filepath.Join(tempDir(t), "bare.git")
 	testGit(t, "init", "--bare", repo)
 	items, err := listWorktrees(context.Background(), repo)
 	if err != nil || len(items) != 1 || !items[0].Bare || !items[0].Main {
@@ -76,7 +76,7 @@ func TestBareWorktreeList(t *testing.T) {
 }
 
 func TestWorktreeSelectionCompletion(t *testing.T) {
-	repo := t.TempDir()
+	repo := tempDir(t)
 	testGit(t, "init", repo)
 	s := &settings{}
 	callbacks := make(chan func(), 64)
@@ -114,7 +114,7 @@ func TestWorktreeSelectionCompletion(t *testing.T) {
 
 // A worktree added from the view gets its tab, keeping the shown one.
 func TestWorktreesReloadAfterAdding(t *testing.T) {
-	repo := t.TempDir()
+	repo := tempDir(t)
 	testGit(t, "init", repo)
 	testGit(t, "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
 	s := &settings{}
@@ -135,7 +135,7 @@ func TestWorktreesReloadAfterAdding(t *testing.T) {
 	s.selectProject(&projectNode{Path: repo, Repository: true})
 	pump(func() bool { return len(s.overview.Worktrees) == 1 })
 	shown := s.overview.SelectedPath
-	testGit(t, "-C", repo, "worktree", "add", "-q", filepath.Join(t.TempDir(), "added"))
+	testGit(t, "-C", repo, "worktree", "add", "-q", filepath.Join(tempDir(t), "added"))
 	s.reloadWorktrees()
 	pump(func() bool { return len(s.overview.Worktrees) == 2 })
 	if s.overview.Loading || s.overview.SelectedPath != shown || s.gitView().Path() != shown {
@@ -146,7 +146,7 @@ func TestWorktreesReloadAfterAdding(t *testing.T) {
 // The title bar keeps the project's name, and the refs pane lists the
 // worktrees, where double-clicking one switches the page to it in place.
 func TestProjectWorktreeContent(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,8 +183,12 @@ func TestProjectWorktreeContent(t *testing.T) {
 	if changes := app.Find("id:current-changes").Bounds(); group.Origin.Y < changes.Origin.Y {
 		t.Fatal("worktrees above the changes")
 	}
-	app.Press("id:ref-worktrees/" + feature)
-	app.Press("id:ref-worktrees/" + feature)
+	target := "id:ref-worktrees/" + feature
+	if !app.Exists(target) {
+		target = "id:ref-worktrees/" + filepath.ToSlash(feature)
+	}
+	app.Press(target)
+	app.Press(target)
 	if s.overview.SelectedPath != feature || s.gitView().Path() != feature {
 		t.Fatalf("shown %q", s.overview.SelectedPath)
 	}
@@ -204,7 +208,7 @@ func TestOpenWorktree(t *testing.T) {
 }
 
 func TestRememberProjectAndWorktreeSelections(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +320,7 @@ func TestEmptyNavigationContent(t *testing.T) {
 }
 
 func TestDefaultRepositoryUsesSidebarOrder(t *testing.T) {
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}

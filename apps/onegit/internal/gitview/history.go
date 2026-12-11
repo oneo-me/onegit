@@ -10,6 +10,8 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
+
+	"github.com/oneo-me/onegit/apps/onegit/internal/hosting"
 )
 
 // Tabs of the selected commit's details.
@@ -344,6 +346,21 @@ func (v *View) historyView(cx *core.Scope) core.Node {
 		h.finding = true
 		v.invalidate()
 	})
+	cx.OnKeyWith("mod+shift+d", core.KeyOptions{When: core.KeyNotEditing}, func() {
+		if h.open {
+			h.open = false
+			v.invalidate()
+			return
+		}
+		if h.selected == "" && len(v.repo.commits) > 0 {
+			v.showCommit(v.repo.commits[0].Hash)
+			return
+		}
+		if h.selected != "" {
+			h.open = true
+			v.invalidate()
+		}
+	})
 	// Escape hides the details unless the find bar took it.
 	cx.OnKey("escape", func() {
 		if h.open {
@@ -363,7 +380,7 @@ func (v *View) historyView(cx *core.Scope) core.Node {
 		}
 		return "list"
 	})
-	return core.Dynamic(func(cx *core.Scope) core.Node {
+	body := core.Dynamic(func(cx *core.Scope) core.Node {
 		s := state.Get()
 		var node core.Node
 		cx.Untrack(func() {
@@ -380,6 +397,42 @@ func (v *View) historyView(cx *core.Scope) core.Node {
 		})
 		return node
 	})
+	return core.View{Style: ui.FillRest, Children: []core.Node{v.refFilterBar(cx), body}}
+}
+
+// refFilterBar shows the active ref filter chips above the commit graph
+// with a button to clear them.
+func (v *View) refFilterBar(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.Show{When: func() bool { v.track(); return !v.state.ShowReflog && len(v.refFilters()) > 0 }, Then: func(cx *core.Scope) core.Node {
+		return v.dynamic(func(cx *core.Scope) core.Node {
+			filters := v.refFilters()
+			var chips []core.Node
+			chips = append(chips, ui.Icon(lucide.Funnel, 13, colors.Accent), muted(cx, v.text("ref_filter_active"), 12))
+			for _, key := range filters {
+				group, name, ok := strings.Cut(key, "/")
+				if !ok {
+					continue
+				}
+				g, n := group, name
+				chip := core.View{Role: core.RoleButton, Label: n, TestID: "ref-filter-chip-" + key,
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Height: core.Pt(22),
+						Padding: core.Symmetric(0, 7), CornerRadius: 6, BorderWidth: 1, FlexShrink: core.NoShrink},
+					StyleFunc: func() core.Style {
+						return core.Style{Background: ui.Alpha(colors.Accent(), 0.12), BorderColor: ui.Alpha(colors.Accent(), 0.35),
+							Hover: &core.Style{Background: ui.Alpha(colors.Accent(), 0.2)}}
+					},
+					OnPress:  func(core.PressEvent) { v.toggleRefFilter(g, n) },
+					Children: []core.Node{line(n, 11.5, ui.Medium, colors.Text), ui.Icon(lucide.X, 11, colors.Muted)}}
+				chips = append(chips, chip)
+			}
+			chips = append(chips, ui.Spacer{}, ui.Button{Text: v.text("ref_filter_clear"), Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+				TestID: "clear-ref-filter", OnPress: v.clearRefFilters})
+			bar := core.View{TestID: "ref-filter-bar", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
+				Padding: core.Symmetric(4, 8), FlexShrink: core.NoShrink}, Children: chips}
+			return core.Group{bar, hairline(cx)}
+		})
+	}}
 }
 
 // historyList is the find bar over the list and the details floating over
@@ -505,6 +558,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		hash, upstream string
 		refs           string
 		column         int
+		bisect         string
 	}
 	at := func() Commit {
 		v.track()
@@ -513,7 +567,13 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 	}
 	pills := core.NewMemo(cx, func() look {
 		c := at()
-		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: strings.Join(c.Refs, "\n"), column: item().Row.Column}
+		bisect := ""
+		if v.repo.bisect.Bad[c.Hash] {
+			bisect = "bad"
+		} else if v.repo.bisect.Good[c.Hash] {
+			bisect = "good"
+		}
+		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: strings.Join(c.Refs, "\n"), column: item().Row.Column, bisect: bisect}
 	})
 	subject := core.Text{ContentFunc: func() string { return at().Subject }, MaxLines: 1, Style: core.Style{FontSize: 13, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style {
@@ -551,14 +611,21 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 				Gap: 6, Padding: core.Edges{Left: 4}}, Children: []core.Node{
 				core.Dynamic(func(cx *core.Scope) core.Node {
 					l := pills.Get()
-					if l.refs == "" {
+					if l.refs == "" && l.bisect == "" {
 						return nil
 					}
 					// Refs give way to the subject rather than hiding it.
 					var node core.Node
 					cx.Untrack(func() {
+						var items []core.Node
+						if l.bisect != "" {
+							items = append(items, v.bisectPill(cx, l.bisect))
+						}
+						if l.refs != "" {
+							items = append(items, v.refPills(cx, strings.Split(l.refs, "\n"), l.upstream, l.column)...)
+						}
 						node = core.View{Style: core.Style{Direction: core.Row, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), MaxWidth: core.Pt(320), Gap: 4, Overflow: core.Hidden},
-							Children: v.refPills(cx, strings.Split(l.refs, "\n"), l.upstream, l.column)}
+							Children: items}
 					})
 					return node
 				}),
@@ -627,6 +694,27 @@ func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column i
 	return pills
 }
 
+// bisectPill draws a subtle good/bad badge on commits marked during bisect.
+func (v *View) bisectPill(cx *core.Scope, state string) core.Node {
+	colors := ui.ColorsOf(cx)
+	text := v.text("bisect_good")
+	colorFn := colors.Up
+	if state == "bad" {
+		text = v.text("bisect_bad")
+		colorFn = colors.Danger
+	}
+	label := ui.Text(text, 11, ui.Bold, colorFn)
+	label.MaxLines = 1
+	return core.View{TestID: "bisect-pill-" + state,
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: core.NoShrink,
+			Padding: core.Symmetric(0, 6), CornerRadius: 5, BorderWidth: 1},
+		StyleFunc: func() core.Style {
+			c := colorFn()
+			return core.Style{BorderColor: ui.Alpha(c, 0.55), Background: ui.Alpha(c, 0.14)}
+		},
+		Children: []core.Node{label}}
+}
+
 // isHeadRef reports whether a commit's decoration marks the checkout's HEAD,
 // on a branch or detached.
 func isHeadRef(ref string) bool { return ref == "HEAD" || strings.HasPrefix(ref, "HEAD -> ") }
@@ -679,7 +767,19 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 		if commitIndex(v.repo.commits, h.selected) < 0 {
 			return ""
 		}
-		return h.selected + "\x00" + strconv.Itoa(h.detail)
+		var b strings.Builder
+		b.WriteString(h.selected)
+		b.WriteByte(0)
+		b.WriteString(strconv.Itoa(h.detail))
+		if h.detail == detailMessage {
+			for _, r := range v.effectiveIssueRules() {
+				b.WriteByte(0)
+				b.WriteString(r.Pattern)
+				b.WriteByte(0)
+				b.WriteString(r.URLTemplate)
+			}
+		}
+		return b.String()
 	})
 	content := core.Dynamic(func(cx *core.Scope) core.Node {
 		key := shown.Get()
@@ -770,6 +870,30 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 	}
 	if len(commit.Refs) > 0 {
 		nodes = append(nodes, field(v.text("commit_refs"), v.refPills(cx, commit.Refs, v.tracking.Upstream, column)...))
+	}
+	fullMsg := commit.Subject
+	if commit.Body != "" {
+		fullMsg += "\n\n" + commit.Body
+	}
+	if links := hosting.FindLinks(fullMsg, v.effectiveIssueRules()); len(links) > 0 {
+		var chips []core.Node
+		seen := map[string]bool{}
+		for _, link := range links {
+			key := link.Label + "\x00" + link.URL
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			l := link
+			chips = append(chips, ui.Button{
+				Text: l.Label, Icon: lucide.ExternalLink, Variant: ui.ButtonSecondary, Size: ui.SizeSmall,
+				TestID:  "issue-link-" + l.Label,
+				OnPress: func() { v.openURL(cx, l.URL) },
+			})
+		}
+		if len(chips) > 0 {
+			nodes = append(nodes, field(v.text("commit_issues"), chips...))
+		}
 	}
 	return ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Symmetric(12, 16)}, Children: nodes}
 }

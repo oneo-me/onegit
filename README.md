@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  Onegit is a worktree-centered macOS app that gathers many Git repositories in one window. It covers everyday repository browsing and worktree switching, not every feature of a general Git client.
+  Onegit is a worktree-centered native Git client that gathers many repositories in one window. It pairs a unified multi-repository sidebar and in-place worktree switching with full Fork-aligned Git workflows.
 </p>
 
 <p align="center">
@@ -26,13 +26,12 @@
 
 ## Features
 
-- Scan a parent directory into a sidebar tree; pin or group projects, give them an icon, and find them with the command palette (`⌘F`).
-- Switch worktrees above the branches, and open the shown one in the file manager, a terminal or a development tool, or its repository on GitHub.
-- Review staged and unstaged changes, stage files or lines, discard changes, stash files, and commit with a per-worktree draft.
-- Browse the commit graph, search history and the reflog, compare commits, and open a file's history or blame.
-- Manage branches, tags, remotes and stashes, and rebase, merge, cherry-pick or revert with conflict handling.
-- Push a repository without remotes to a new GitHub repository through the GitHub CLI.
-- Every Git write runs only when you click, except remotes set to fetch automatically when a worktree opens.
+- **Unified multi-repo sidebar:** scan a parent directory or add, clone and initialize repositories; pin or drag-to-group projects, assign image or emoji icons, see ahead/behind counts (`↑N ↓M`) and jump with Quick Launch (`⌘P`).
+- **Worktree-centered workflow:** switch worktrees in place without `git checkout`, open the shown worktree in the file manager, terminal or editor, and launch external diff/merge tools or Custom Commands (with Fork JSON import).
+- **Changes & diffs:** switch tree/flat lists and inline/split diffs, ignore whitespace, expand context, jump hunks (`⌘↑`/`⌘↓`), swipe-compare images, edit `.gitignore`, stop tracking, apply patches and commit with subject-length hints, templates, recent messages and drafts.
+- **History, refs & conflicts:** browse the commit graph with ref sorting/hiding/filtering, Quick Find (`⌘F`), history search (`⇧⌘F`), reflog, file history/blame, interactive rebase, Git Bisect and a 3-way merge conflict resolver.
+- **Repository tools:** manage branches, tags, remotes, stashes, submodules, Git Flow, Git LFS, Pull Requests (GitHub, GitLab, Bitbucket, Azure DevOps), Repository Statistics & Benchmark, Repository Settings with issue links and an Activity Log.
+- **Explicit writes & zero polling:** every Git write runs only on user action (except remotes set to auto-fetch when a worktree opens), with no background polling.
 
 ## Run
 
@@ -40,10 +39,10 @@ Onegit is not released yet. Build it from source as described in [Development](#
 
 ## Getting started
 
-1. Open Settings with `⌘,` and choose the parent directory that holds your projects.
-2. Wait for the background scan to add repositories to the sidebar.
-3. Select a project; with several worktrees, double-click one under Worktrees to show it.
-4. Choose Current changes or All commits in the project sidebar.
+1. Open Settings with `⌘,` to pick a parent directory, or click `+` in the sidebar to add, clone or initialize a repository.
+2. Wait for the background scan to populate the sidebar, or press `⌘P` for Quick Launch.
+3. Select a project; with several worktrees, double-click one under Worktrees to switch to it in place.
+4. Use `⌘1` for Current changes, `⌘2` for All commits, or the title bar for sync, Activity Log and Repository Tools.
 
 ## Development
 

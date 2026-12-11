@@ -1,103 +1,72 @@
 # Git view
 
-`apps/onegit/internal/gitview` is Onegit's internal repository view built on NSGo, after Neorio's Git window. Onegit owns the window and the project list; the view owns its toolbar, the refs pane, the content beside it and its dialogs.
+`apps/onegit/internal/gitview` is Onegit's internal repository view built on NSGo. Onegit owns the window and sidebar project list; the view owns its toolbar, refs pane, content area and dialogs.
 
-It draws the history with `base/commitgraph` in a `ui.List`, the file trees with `ui.Tree`, diffs with `ui/diff` and dialogs with `ui.Dialog`; context menus are the platform's popup menus.
+It draws history with `base/commitgraph` in a `ui.List`, file lists with `ui.Tree`, diffs with `ui/diff`, image swipe comparison with `ui.ImageCompare` and dialogs with `ui.Dialog`; context menus are native popup menus.
 
 ## What it shows
 
-- **Refs pane.** Current changes, always offered; the view opens on them once read when there are any, and otherwise on the history. All commits with its count.
-- With more than one worktree, the worktrees by directory name follow All commits, the shown one in bold; double-clicking another goes to `OpenWorktree`.
-- Branches, remote branches and tags as folder trees, then stashes when there are any, with a filter. Choosing a ref selects its commit; a stash lists the files it saved, untracked ones included.
-- Pinned refs come first, and the All commits menu shows lost commits from the reflog.
-- The Branches heading creates a branch or selects stale ones; Remote branches adds a remote; Tags creates a tag.
-- **Ref, commit, remote and stash menus.** Refs, history rows, remotes and stashes have context menus grouped like Fork's.
-- A ref checks out, adds a worktree, fast-forwards, pulls, pushes, merges, rebases (also interactively), branches, tags, tracks, renames, pins, deletes or copies.
-- A commit branches, tags, merges or rebases into the checked-out branch, resets, checks out, cherry-picks, reverts, saves its patch, compares with the worktree or another chosen commit, or copies its hash or message.
-- A branch, remote branch or tag pointing at a commit leads the commit's menu with that ref's menu, which acts as in the refs pane.
-- A remote's menu fetches, edits or deletes it, toggles automatic fetching, opens it on GitHub, adds another remote or copies its address.
-- A stash applies, renames, saves its patch or deletes. Items that cannot apply are left out or disabled; writes that need input open a dialog.
-- Double-clicking a ref or commit, or Enter on a commit, opens the checkout dialog; a local branch switches at once when there are no changes, and one checked out elsewhere goes to `OpenWorktree`.
-- Double-clicking a stash opens one applying it.
-- **Changes.** A file tree beside the selected file's diff; images are compared side by side. A conflicted file shows its worktree text with Git's markers.
-- A file's menu opens it in its default application or shows it in the file manager, stages, unstages or discards it, stashes the chosen files, opens its history or blame, and copies its paths. A conflicted file can be resolved with ours or theirs. A directory's menu opens its folder in the file manager and acts on the files below it.
-- **Staging.** Current changes split into an unstaged list above a staged one, each a tree with multi-selection, listed by `WorktreeStatus`.
-- Double-clicking a file, or the buttons over the change under the pointer or the selected lines, stage or unstage; an unstaged change or selected lines can also be discarded.
-- Row menus and shortcuts act on the chosen rows: Stage (`⌘S`) and Discard Changes (`⇧⌘D`) above, Unstage (`⇧⌘S`) below; headers act on a whole list.
-- A file's menu also offers Stage All or Unstage All.
-- **Discarding.** After a confirmation, `Discard` restores tracked files from the index and deletes untracked ones. Discarding part of a file writes the worktree version with `DiscardText`.
-- **Committing.** A commit box below the lists commits the staged files, amends the checked out commit, or commits and pushes; its message is kept as a draft per worktree. `⌘Enter` commits. Partial staging writes the picked text to the index with `StageText`, never touching the worktree.
-- **All commits.** A graph of every shown ref and the checked out commit, or the reflog when shown.
-- Merges collapse, `⌘F` finds, and authors show GitHub or Gravatar avatars. `⇧⌘F` searches the repository's message, author, changed paths or content.
-- Selecting a row floats its details over the list: Commit, Changes and Files tabs. The details can be resized and close with Escape.
-- A commit's Changes menu also resets a file to the commit's version or its parent's after a confirmation, or shows it in the Files tab.
-- Changes and Files open, save, reveal or copy a file, open a folder in the file manager, and open a commit's version or save it from a temporary copy.
-- **Toolbar.** Labeled buttons for Onegit's title bar: Fetch, Pull and Push followed by the commits they move, and Stash. A running action shows a spinner.
-- Two chosen commits, or a commit and the worktree, open a comparison section with their files and diffs. File History and Blame dialogs list a file's commits or lines.
-- **Operations.** A banner names a stopped merge, rebase, cherry-pick, revert or squash, counts the remaining conflicts, and offers Continue and Abort.
-- **Dialogs.** Fetch, pull, push, stash, rename-stash, push-tag, reset, cherry-pick, revert, rebase, interactive rebase, remote and stale-branch dialogs, ref deletion, bulk ref actions and the menus' writes.
-- A stash takes an optional message and includes untracked files unless unchecked. Applying one runs `stash apply`, then drops it by hash unless kept or applying failed.
-- The rebase dialog names both branches, lists the local branches `--update-refs` moves, tests for conflicts with `git replay --ref-action=print`, and offers autostash. Interactive rebase lists the commits from a base to HEAD, with pick, reword, edit, squash, fixup and drop actions and reordering.
-- Pushing from a repository without remotes creates a GitHub repository instead: `gh repo create --source` names it and makes it private or public, adds it as `origin`, then the branch is pushed.
-- `gh` is looked up on `PATH`, then in Homebrew's directories; without it the dialog explains how to install it and sign in.
-- A merge can fast-forward, create a merge commit, squash its changes or stop before committing.
-- Bulk dialogs delete or push several local branches or tags.
-- Deleting local branches first reads `UnmergedBranches`, those `branch -d` refuses: commits their upstream lacks, or HEAD lacks without one. Such a branch is marked, and goes with `branch -D` only once the user chooses to lose its commits.
-- Fetch updates every remote, or with its switch off one remote branch. A file's version or a commit's or stash's patch is written through the system's save dialog.
+- **Refs pane.** Current changes (opened automatically when non-empty), All commits with its count, optional Pull Requests and Git LFS rows when applicable, and Worktrees when more than one exists (bold for active; double-click calls `OpenWorktree`).
+- Branches, remote branches and tags appear as filterable folder trees, followed by Stashes and Submodules (when `.gitmodules` exists); Pinned refs come first.
+- Headings sort branches/remotes or tags by Name or Latest Commit Date (`BranchSortDate`, `TagSortDate`), toggle per-worktree Hide Tags / Hide Stashes (`HideTags`, `HideStashes`), create branches/tags/remotes, select stale branches or open Git Flow.
+- **Ref, commit, remote, stash and submodule menus.** Context menus match Fork's grouping and append matching Custom Commands submenus (`Options.CustomCommands` / `RunCustomCommand`) on commits, branches, tags, stashes and files.
+- Double-clicking a ref or commit (or Enter) opens checkout; local branches switch immediately when clean, and branches checked out elsewhere call `OpenWorktree`. Double-clicking a stash opens apply.
+- **Changes & diffs.** Unstaged above staged file lists with multi-selection and Tree vs Flat toggle (`FileListFlat`, also in Commit Details, Compare and Stash).
+- Text diffs toggle Inline vs Side-by-Side (`DiffSideBySide`), Ignore Whitespace (`DiffIgnoreWhitespace`, keeping 1:1 line alignment), Context Lines (`3`/`6`/`12`/Expand Full File via `DiffContextLines`), Hunk Navigation (`⌘↑`/`⌘↓`), word wrap and External Diff (`OpenExternalDiff`).
+- Image diffs toggle Side-by-Side vs Swipe curtain (`ui.ImageCompare`, `ImageDiffSwipe`).
+- File menus open/reveal/copy files, stage/unstage (`⌘S`/`⇧⌘S`), discard (`⇧⌘D`), stash chosen files, add to `.gitignore` (file, `*.ext`, parent folder or Custom Pattern), Stop Tracking (`git rm --cached`), open History/Blame, and Lock/Unlock LFS files when LFS is active.
+- **Apply patch.** Accessible from Changes and All Commits menus; loads via file picker (`OpenPatchFile`/platform picker), clipboard or direct edit, with `--3way` and live off-engine `git apply --check`.
+- **Committing.** Commit box with per-worktree drafts, `commit.template` prefill for empty drafts, live subject length counter (`>50` warn, `>72` danger), Recent Commit Messages popup (last 10 unique), Amend, Commit (`⌘Enter`) and Commit & Push (`⇧⌘Enter`).
+- Partial staging writes selected lines or hunks to the index (`StageText`) without modifying the worktree; partial discard rewrites the worktree (`DiscardText`).
+- **All commits.** Full revision graph (or reflog) with collapsible merges, GitHub/Gravatar avatars, bisect `good`/`bad` pills, Quick Find (`⌘F`), Search History (`⇧⌘F`) and checkable **Filter Commits by This Ref** (`RefFilters`) with an active filter chip bar.
+- Selecting a commit floats resizable Commit, Changes and Files tabs (Escape closes); Commit tab renders clickable Issue Tracker chips (`internal/hosting`, opening via `OpenURL`).
+- **Operations & conflict resolver.** Banner for stopped merge, rebase, cherry-pick, revert, squash or active **Git Bisect** (Good, Bad, Skip, Reset). Conflicted files open an interactive **3-Way Conflict Resolver** (2-way/diff3 parsing, per-hunk Ours/Theirs/Both, All Ours/Theirs, live Result preview, Save & Stage) or an external merge tool (`OpenExternalMerge`).
+- **Toolbar & Repository Tools.** Title-bar toolbar provides Fetch, Pull, Push (with counts; creates a GitHub repo via `gh` when no remotes exist), Stash, Activity Log (bounded 100-entry command/output viewer with live Cancel), Repository Tools menu and Repository Settings.
+- **Repository Settings.** Edits local `user.name`/`user.email`, per-repo Issue Tracker link rules (`State.IssueRules`, with provider defaults) and Merge/Rebase defaults.
+- **Git Flow (`internal/gitflow`).** Initializes `gitflow.*` local config or starts/finishes Feature, Release and Hotfix branches, remembering finish options (`State.GitFlow`).
+- **Git LFS (`internal/gitlfs`).** Detected locally without network; dialog with Patterns (Track/Untrack), Files (Pull/Fetch/Prune) and Locks (Unlock/Force Unlock) tabs.
+- **Pull Requests (`internal/hosting`).** Supports GitHub (`gh`), GitLab (`glab`), Bitbucket and Azure DevOps (with web fallback); lists PRs/MRs with status badges, Refresh, Open in Browser, Checkout (`pr-<n>`) and Create PR form.
+- **Repository Statistics (`internal/gitstats`).** Off-engine commit stats with summary cards and proportional bar charts (Top Contributors, By Weekday, By Hour, Recent 12 Months) plus a Benchmark tab (`status`, `rev-list`, `for-each-ref`).
+- **Fork shortcuts.** `⌘1` (Changes / focus commit message), `⌘2` (All Commits / reveal HEAD), `⌘0` (Reveal HEAD), `⌘F` (Quick Find), `⇧⌘F` (Search History), `⇧⌘D` (Discard / toggle Commit Details), `⇧⌘G` (New Tag), `⌘↑`/`⌘↓` (Prev/Next Hunk), `⌘Enter` / `⇧⌘Enter` (Commit / Commit & Push).
 
-| Menu item | Git |
+## Action summary
+
+| Area / Menu item | Git / Behavior |
 | --- | --- |
-| Checkout, Checkout Commit | A dialog for a local branch, the branch tracking a remote branch, a new tracking branch, or a detached tag or commit; local changes stay, are stashed and reapplied, or are discarded |
-| Open Worktree, Checkout as Worktree | A branch another worktree has checked out opens that worktree through `OpenWorktree`; otherwise `worktree add` places it beside the main worktree, with the same choices |
-| Fast-Forward to | Local branches with an upstream they only lack commits of: `merge --ff-only` in the worktree that has the branch, else `update-ref` |
-| Push to | Local branches: the push dialog, preset to that branch; tags: the push-tag dialog |
-| Pull into, Pull | Remote branches: the pull dialog, preset to that branch; the checked-out branch: preset to its upstream |
-| Merge into, Rebase on, Rebase to Here, Interactive Rebase | `merge` with a type chosen in the dialog (`--no-ff`, `--squash` or `--no-commit`), the rebase dialog, or interactive rebase, of the checked out branch, optionally `--autostash`; conflicts stop for the banner |
-| New Branch, New Tag | A branch, checked out by default, or a tag, annotated when given a message; a group heading starts at the checked out commit |
-| Add, Edit, Delete Remote | `remote add`, `remote rename` with `remote set-url`, or `remote remove` from a dialog or after a confirmation |
-| Fetch Remote, Fetch Automatically | `fetch --prune` of one remote now, or whenever a worktree opens while checked; the setting is saved per repository |
-| View on GitHub, Copy Remote Address | The remote's GitHub page in the browser, for a fetch URL hosted there, or that URL copied |
-| Select Stale Local Branches | A dialog of local branches whose last commit is older than 90 days and that no worktree has checked out; deleting them runs `branch -d` |
-| Reset to Here | `reset` with a soft, mixed or hard mode chosen in a dialog |
-| Cherry-pick, Revert | `cherry-pick` or `revert` of a commit, optionally without a commit and with its parent chosen for a merge |
-| Save as Patch | A commit with `format-patch`, or a stash with `stash show -p` |
-| Tracking, Rename | Local branches: `branch --set-upstream-to` or `--unset-upstream`, and `branch --move` from a dialog |
-| Delete | Refs only, after a confirmation, optionally on the remote too. A branch checked out in another worktree, not the shown or main one, needs that worktree's `worktree remove` too, after the unmerged check |
-| Stash | Apply, rename or delete a stash from a dialog, or save chosen files from the changes menu |
-| Pin, Unpin | Keeps a ref in the Pinned group, saved with the view's state |
-| Resolve Conflict | Takes ours or theirs with `checkout --ours` or `--theirs`, then stages the file |
-| File History, Blame | `log --follow` for the file, or `blame --line-porcelain` at the worktree or shown commit |
-| Show Lost Commits (Reflog), Search History | `log -g --all` in the history, or `git log` searches by message, author, path or pickaxe content |
-| Compare to Working Directory, Compare Selected Commits | `diff` between a commit and the worktree, or between two chosen commits, shown in a comparison section |
-| Copy | A ref's name, a commit's full hash or message, or the chosen files' paths |
-| Open File, Open Folder, Show in File Manager | A file in its default application, a directory row's folder in the file manager, or either shown in the file manager; a commit's or stash's version opens from a temporary copy |
-| Save as… | Writes the shown version of a file where the user chooses |
-| Show in Files, Reset File to | A commit's Changes shows the file in its Files tab, or resets the index and worktree to the commit's or its parent's version, deleting the file the revision lacks, after a confirmation |
-| Continue, Abort | `commit --no-edit` for a merge or squash, `rebase --continue`, `cherry-pick --continue`, `revert --continue`, `am --continue`, or the matching abort |
+| Checkout, Worktree, Fast-Forward | Checkout dialog (keep/stash/discard), `worktree add` or `OpenWorktree`, `merge --ff-only` / `update-ref` |
+| Push, Pull, Fetch, Remotes | Dialogs for branch/tag push, pull, prune fetch, per-repo auto-fetch on open, add/edit/delete remote, `gh repo create` |
+| Merge, Rebase, Interactive Rebase | Merge modes (`--no-ff`, `--squash`, `--no-commit`), conflict-checked rebase (`git replay`, `--update-refs`, `--autostash`), interactive pick/reword/edit/squash/fixup/drop |
+| Reset, Cherry-pick, Revert, Patch | Soft/mixed/hard reset, cherry-pick/revert (with merge parent), `format-patch` / `stash show -p`, `git apply [--3way]` |
+| Branches, Tags, Stashes, Bulk | Create, rename, track, pin, filter graph, stale local branch cleanup (>90d), unmerged check before `branch -D`, bulk delete/push, stash apply/rename/delete |
+| Changes, `.gitignore`, Stop Tracking | Stage/unstage/discard files or lines, append deduplicated `.gitignore` rules, `git rm --cached`, reset file to commit/parent |
+| Resolve Conflict, External Tools | 3-Way Conflict Resolver (`:1:`/`:2:`/`:3:` stages, Save & Stage), take ours/theirs, `OpenExternalDiff`, `OpenExternalMerge` |
+| Submodules | `submodule status`, add, init, `update --init --recursive`, sync, `deinit -f` + `rm -f`, Open Submodule (`OpenRepository`) |
+| Git Bisect | `bisect start` (mark bad), `good`/`bad`/`skip`/`reset`, `refs/bisect/*` pills in graph |
+| Git Flow, Git LFS, PRs, Stats | `gitflow.*` start/finish, `git lfs` track/files/locks/sync, `gh`/`glab` PR list/create/checkout or web fallback, `git log` stats & benchmark |
+| History, Compare, Blame, Reflog | `log -g --all`, `git log` search (message/author/path/pickaxe), commit-to-commit or worktree compare, `log --follow`, `blame --line-porcelain` |
+| Continue, Abort | `commit --no-edit` (merge/squash), `rebase`/`cherry-pick`/`revert`/`am` continue or abort |
 
 ## View API
 
-- `New(Options)` creates a view. `Bind` keeps its state in a long-lived scope, `SetPath` chooses the worktree, `Path` reports it, `Reload` rereads it, `Loading` reports active reads, `Node` shows it and `Close` stops it.
-- `Toolbar` builds the Git actions in Onegit's title bar, `SetLanguage` switches built-in strings, and `GitHubPage` names the GitHub page of the tracked or default remote. `OpWorktree` names a write adding or removing a worktree, for `OnWrite`.
-
-Options:
+`New(Options)` creates a view. `Bind` keeps state in a long-lived scope; `SetPath`, `Path`, `Reload`, `Loading`, `Node`, `Toolbar`, `SetLanguage`, `GitHubPage` and `Close` manage its lifecycle. `OpWorktree` tags worktree writes for `OnWrite`.
 
 | Option | Purpose |
 | --- | --- |
-| `Dispatch` | Required. Runs results on the engine, as `Scope.Post` does |
-| `Invalidate` | Hears every change the view shows, such as for the title bar |
-| `Git` | Environment for the local `git` executable |
-| `OnWrite` | Reports each finished Git write, such as to refresh worktrees on `OpWorktree` |
-| `OpenWorktree` | Shows the worktree of a double-clicked worktree or branch checked out elsewhere |
-| `State`, `OnState` | Remembered layout, options, drafts, pinned refs, reflog choice, merge type and automatic fetch choices to persist |
-| `Language` | Built-in English or Chinese strings; `SetLanguage` changes them, building the view again |
-| `AvatarDir` | Avatar cache; empty draws initials and never downloads |
-| `OpenFile`, `RevealFile` | Opens a file in its default application or a directory's folder in the file manager, and shows either in the file manager |
-| `Toaster`, `DialogInset` | Where failures show as toasts, and title bar clearance for dialogs |
+| `Dispatch` | Required. Runs results on the engine (`Scope.Post`) |
+| `Invalidate`, `OnWrite` | Refreshes host UI (e.g., title bar) and reports finished Git writes |
+| `Git`, `Language`, `AvatarDir` | Local `git` env, built-in EN/ZH strings and avatar cache directory |
+| `State`, `OnState` | Persisted layout, diff/list/ref prefs, drafts, pins, auto-fetch, issue rules and Git Flow options |
+| `OpenWorktree`, `OpenRepository` | Switches to another worktree or opens another repository (e.g., submodule) |
+| `OpenFile`, `RevealFile`, `OpenURL` | Opens files/folders in system apps, reveals paths in file manager and opens web URLs |
+| `OpenPatchFile` | Injectable patch file picker for Apply Patch (defaults to platform picker) |
+| `OpenExternalDiff`, `OpenExternalMerge` | Launches configured external diff or 3-way merge tools |
+| `LFSRunner`, `PRClientFactory` | Injectable Git LFS runner and hosting PR client factory for tests |
+| `CustomCommands`, `RunCustomCommand` | Supplies target-matched custom command items and executes them with target context |
+| `Toaster`, `DialogInset` | Toast sink for errors and title-bar clearance for dialogs |
 
 ## Boundaries
 
-- Components do no I/O while they build. Git runs in goroutines, and results carry a generation so stale ones are dropped.
-- The view writes from user actions: the toolbar, the file, ref, commit and remote menus, staging, discarding, resetting files and commits. The only automatic write is fetching a remote the user set to fetch when a worktree opens. It never checks out on its own.
-- Network commands run with `GIT_TERMINAL_PROMPT=0`, so missing credentials fail instead of hanging.
-- Conflict resolution covers taking ours or theirs and staging the file; it does not include a side-by-side merge editor.
+- Components do no I/O while building. Git, LFS, hosting CLI and stats run off-engine; results carry a generation so stale responses drop.
+- Writes run only from explicit user actions, except remotes set to auto-fetch when a worktree opens. The view never checks out on its own or polls.
+- Network commands set `GIT_TERMINAL_PROMPT=0` so missing credentials fail instead of hanging.
+- Conflict resolution provides an interactive 3-way resolver and optional external merge tool, saving and staging only on explicit user action.
