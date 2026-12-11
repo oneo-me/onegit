@@ -694,7 +694,7 @@ func (v *View) targetChoice(cx *core.Scope, t refTarget) core.Node {
 	switch t.group {
 	case "commit":
 		hash := line(t.name, 13, ui.Regular, colors.Muted)
-		hash.Style.FlexShrink = 0
+		hash.Style.FlexShrink = core.NoShrink
 		return row(8, ui.Icon(lucide.GitCommitVertical, 14, colors.Muted), hash, line(t.subject, 13, ui.Regular, colors.Text))
 	case "remotes":
 		icon = remoteIcon(v.repo.github, refRemote(v.repo.github, t.name))

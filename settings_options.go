@@ -63,8 +63,8 @@ func (s *settings) categories(cx *core.Scope) []ui.SettingsCategory {
 	languages := []ui.Option[string]{{Value: "", Label: s.text("跟随系统")}, {Value: "zh-Hans", Label: "简体中文"}, {Value: "en", Label: "English"}}
 	themes := []ui.Option[string]{{Value: themeSystem, Label: s.themeLabel(themeSystem)}, {Value: themeLight, Label: s.themeLabel(themeLight)},
 		{Value: themeDark, Label: s.themeLabel(themeDark)}}
-	directory := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, FlexShrink: 1, MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}, Children: []core.Node{
-		core.Text{ContentFunc: description, MaxLines: 1, Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(ui.ColorsOf(cx).Muted)},
+	directory := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}, Children: []core.Node{
+		core.Text{ContentFunc: description, MaxLines: 1, Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(ui.ColorsOf(cx).Muted)},
 		ui.Button{Text: s.text("选择目录…"), Variant: ui.ButtonSecondary, TestID: "choose-directory",
 			Disabled: func() bool { s.track(); return s.choosingDirectory }, OnPress: s.chooseDirectory},
 	}}

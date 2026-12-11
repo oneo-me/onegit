@@ -255,7 +255,7 @@ func (v *View) avatarStack(cx *core.Scope, commit Commit, size core.Points) core
 		layers = append(layers, ringed(co[i].Name, co[i].Email, step*core.Points(i+1)))
 	}
 	layers = append(layers, ringed(commit.Author, commit.AuthorEmail, 0))
-	return core.View{Style: core.Style{Width: core.Pt(size + step*core.Points(len(co)) + 2), Height: core.Pt(size + 2), FlexShrink: 0}, Children: layers}
+	return core.View{Style: core.Style{Width: core.Pt(size + step*core.Points(len(co)) + 2), Height: core.Pt(size + 2), FlexShrink: core.NoShrink}, Children: layers}
 }
 
 // avatarView is a commit author's avatar, size wide, or their initials
@@ -264,7 +264,7 @@ func (v *View) avatarView(cx *core.Scope, name, email string, size core.Points) 
 	picture := core.NewMemoFunc(cx, func() []byte { v.track(); return v.avatar(email) }, func(a, b []byte) bool { return bytes.Equal(a, b) })
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		data := picture.Get()
-		a := ui.Avatar{Name: name, Size: size, Style: core.Style{FlexShrink: 0}}
+		a := ui.Avatar{Name: name, Size: size, Style: core.Style{FlexShrink: core.NoShrink}}
 		if data != nil {
 			a.Image = core.ImageSource{Data: data}
 		}

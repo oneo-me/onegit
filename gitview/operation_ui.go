@@ -52,14 +52,14 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 	}
 	return core.Show{When: shown, Then: func(cx *core.Scope) core.Node {
 		label := core.Text{ContentFunc: func() string { v.track(); return v.operationLabel(v.repo.operation.Kind) }, MaxLines: 1,
-			Style: core.Style{FontSize: 12.5, FontWeight: ui.Bold, FlexShrink: 0}, StyleFunc: ui.Colored(colors.Text)}
+			Style: core.Style{FontSize: 12.5, FontWeight: ui.Bold, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Text)}
 		message := core.Text{ContentFunc: func() string {
 			v.track()
 			if conflicts := v.conflictCount(); conflicts > 0 {
 				return v.textf("operation_conflicts", map[string]any{"Count": conflicts})
 			}
 			return v.text("operation_resolved")
-		}, MaxLines: 1, Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Muted)}
+		}, MaxLines: 1, Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Muted)}
 		canContinue := func() bool { return v.CanSync() && v.current != nil && v.current.loaded && v.conflictCount() == 0 }
 		continueButton := ui.Button{Text: v.text("operation_continue"), Variant: ui.ButtonSecondary, Size: ui.SizeSmall, TestID: "operation-continue",
 			Disabled: v.is(func() bool { return !canContinue() }), OnPress: func() {
@@ -76,7 +76,7 @@ func (v *View) operationBanner(cx *core.Scope) core.Node {
 		bar.Style.Padding = core.Symmetric(6, 8)
 		bar.StyleFunc = func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.12)} }
 		edge := core.View{Style: core.Style{Height: core.Pt(1)}, StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.35)} }}
-		return core.View{Style: core.Style{FlexShrink: 0}, Children: []core.Node{bar, edge}}
+		return core.View{Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{bar, edge}}
 	}}
 }
 

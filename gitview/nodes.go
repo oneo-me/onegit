@@ -165,7 +165,7 @@ func colored(text string, size core.Points, color func() core.Color) core.Node {
 func line(text string, size core.Points, weight core.FontWeight, color func() core.Color) core.Text {
 	t := ui.Text(text, size, weight, color)
 	t.MaxLines = 1
-	t.Style.FlexShrink, t.Style.MinWidth = 1, core.Pt(0)
+	t.Style.FlexShrink, t.Style.MinWidth = core.Shrink(1), core.Pt(0)
 	return t
 }
 
@@ -182,7 +182,7 @@ func spinner(size core.Points) core.Node { return ui.Spinner{Size: size} }
 // hairline is a line across its parent, as between panes.
 func hairline(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
-	return core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: 0, AlignSelf: core.AlignStretch},
+	return core.View{Style: core.Style{Height: core.Pt(1), FlexShrink: core.NoShrink, AlignSelf: core.AlignStretch},
 		StyleFunc: func() core.Style { return core.Style{Background: colors.Border()} }}
 }
 

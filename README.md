@@ -47,7 +47,7 @@ Onegit is not released yet. Build it from source as described in [Development](#
 
 ## Development
 
-Requirements: macOS, Go 1.27.3 or later, and Xcode. The [NSGo](https://github.com/nsgo-dev/nsgo) CLI is a Go tool dependency in [go.mod](go.mod), so no global install is needed.
+Requirements: macOS, Go 1.27.5 or later, and Xcode. The [NSGo](https://github.com/nsgo-dev/nsgo) CLI is a Go tool dependency in [go.mod](go.mod), so no global install is needed.
 
 Run from the repository root:
 

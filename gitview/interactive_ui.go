@@ -144,9 +144,9 @@ func (v *View) interactiveRebaseRow(cx *core.Scope, i int) core.Node {
 	d := &v.interactive
 	r := &d.rows[i]
 	action := line(v.rebaseActionLabel(r.Action), 11, ui.Bold, colors.Accent)
-	action.Style.Width, action.Style.FlexShrink = core.Pt(56), 0
+	action.Style.Width, action.Style.FlexShrink = core.Pt(56), core.NoShrink
 	hash := line(r.Commit.Short, 11, ui.Regular, colors.Muted)
-	hash.Style.Width, hash.Style.FlexShrink, hash.Style.FontFamily = core.Pt(70), 0, ui.Mono
+	hash.Style.Width, hash.Style.FlexShrink, hash.Style.FontFamily = core.Pt(70), core.NoShrink, ui.Mono
 	subject := line(r.Commit.Subject, 12.5, ui.Regular, colors.Text)
 	subject.Style.FlexGrow = 1
 	move := func(to int) func() {

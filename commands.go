@@ -28,9 +28,9 @@ func (s *settings) openCommands() {
 func (s *settings) commandTrigger(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
 	hint := ui.Text("⌘F", 11.5, ui.Regular, colors.Muted)
-	hint.MaxLines, hint.Style.FlexShrink = 1, 0
+	hint.MaxLines, hint.Style.FlexShrink = 1, core.NoShrink
 	label := ui.Text(s.text("搜索…"), 12, ui.Regular, colors.Muted)
-	label.MaxLines, label.Style.FlexGrow, label.Style.FlexShrink, label.Style.MinWidth = 1, 1, 1, core.Pt(0)
+	label.MaxLines, label.Style.FlexGrow, label.Style.FlexShrink, label.Style.MinWidth = 1, 1, core.Shrink(1), core.Pt(0)
 	return base.Button{Label: s.text("搜索项目与设置"), TestID: "command-trigger", OnPress: func(core.PressEvent) { s.openCommands() },
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Height: core.Pt(28), Padding: core.Symmetric(0, 10),
 			CornerRadius: 8, BorderWidth: 1},
@@ -113,5 +113,5 @@ func (s *settings) commandPalette(cx *core.Scope) core.Node {
 		Open:         func() bool { s.track(); return s.commands.open },
 		OnOpenChange: func(open bool, _ reason) { s.commands.open = open; s.invalidate() },
 		Command: ui.Command{Items: items, Label: s.text("命令面板"), SearchLabel: s.text("命令面板"), Placeholder: s.text("搜索项目与设置…"),
-			Empty: s.text("没有匹配的项目或设置"), AutoFocus: true, OnSelect: s.activateCommand}}
+			EmptyText: s.text("没有匹配的项目或设置"), AutoFocus: true, OnSelect: s.activateCommand}}
 }

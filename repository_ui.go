@@ -199,7 +199,7 @@ func (s *settings) repositoryTitle(cx *core.Scope) core.Node {
 				return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: justify, Gap: 6,
 					FlexGrow: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0)}, Children: children}
 			}
-			node = core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
+			node = core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 				Children: []core.Node{side(core.JustifyStart, name), toolbar, side(core.JustifyEnd, s.launcherButtons(cx))}}
 		})
 		return node
@@ -210,7 +210,7 @@ func (s *settings) repositoryTitle(cx *core.Scope) core.Node {
 func line(text string, size core.Points, weight core.FontWeight, color func() core.Color) core.Text {
 	t := ui.Text(text, size, weight, color)
 	t.MaxLines = 1
-	t.Style.FlexShrink, t.Style.MinWidth = 1, core.Pt(0)
+	t.Style.FlexShrink, t.Style.MinWidth = core.Shrink(1), core.Pt(0)
 	return t
 }
 

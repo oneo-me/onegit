@@ -658,7 +658,7 @@ func (v *View) refsKey() string {
 // branches, remote branches and tags in compact rows above their filter.
 func (v *View) refsPane(cx *core.Scope) core.Node {
 	rows := region(cx, v.refsKey, func(cx *core.Scope) core.Node {
-		return core.View{Style: core.Style{Gap: 1, Padding: core.Symmetric(6, 8), FlexShrink: 0}, Children: v.refRowsAll(cx)}
+		return core.View{Style: core.Style{Gap: 1, Padding: core.Symmetric(6, 8), FlexShrink: core.NoShrink}, Children: v.refRowsAll(cx)}
 	})
 	filter := FilterField{Value: func() string { v.track(); return v.refFilter }, OnChange: func(s string) {
 		v.refFilter = s
@@ -667,7 +667,7 @@ func (v *View) refsPane(cx *core.Scope) core.Node {
 	return core.View{Style: ui.FillRest, Children: []core.Node{
 		ui.ScrollView{Style: ui.FillRest, Children: []core.Node{rows}},
 		// The ref filter stays at the bottom while the refs scroll.
-		core.View{Style: core.Style{Padding: core.All(8), FlexShrink: 0}, Children: []core.Node{filter}},
+		core.View{Style: core.Style{Padding: core.All(8), FlexShrink: core.NoShrink}, Children: []core.Node{filter}},
 	}}
 }
 
@@ -783,7 +783,7 @@ func lineCounts(cx *core.Scope, files []FileChange) core.Node {
 		nodes = append(nodes, line("−"+strconv.Itoa(deleted), 11.5, ui.Regular, colors.Danger))
 	}
 	r := row(4, nodes...)
-	r.Style.FlexShrink = 0
+	r.Style.FlexShrink = core.NoShrink
 	return r
 }
 
@@ -801,7 +801,7 @@ func (f FilterField) Render(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter}, Children: []core.Node{
 		ui.Input{Value: f.Value, OnChange: f.OnChange, Label: f.Label, Placeholder: f.Placeholder, TestID: f.TestID,
-			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), FontSize: 12, Padding: core.Edges{Left: 26, Right: 8}}},
+			Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), FontSize: 12, Padding: core.Edges{Left: 26, Right: 8}}},
 		core.View{Style: core.Style{Position: core.Absolute, Left: core.Pt(8)}, PointerEvents: core.PointerEventsNone,
 			Children: []core.Node{ui.Icon(lucide.Search, 14, colors.Muted)}},
 	}}
@@ -826,7 +826,7 @@ const (
 // selected, with indent before its content.
 func rowStyle(cx *core.Scope, indent core.Points, gap core.Points) (core.Style, func() core.Style) {
 	colors := ui.ColorsOf(cx)
-	return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: gap, Height: core.Pt(treeRow), FlexShrink: 0,
+	return core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: gap, Height: core.Pt(treeRow), FlexShrink: core.NoShrink,
 			Padding: core.Edges{Left: indent, Right: 8}, CornerRadius: 8, Cursor: core.CursorDefault},
 		func() core.Style { return core.Style{Selected: &core.Style{Background: ui.Alpha(colors.Text(), 0.1)}} }
 }
@@ -869,7 +869,7 @@ func (v *View) treeItem(cx *core.Scope, label, tip string, depth int, selected, 
 		}
 		return s
 	}
-	slot := core.View{Style: core.Style{Width: core.Pt(arrowSlot), FlexShrink: 0}}
+	slot := core.View{Style: core.Style{Width: core.Pt(arrowSlot), FlexShrink: core.NoShrink}}
 	r := core.View{Role: core.RoleButton, Label: label, TestID: testID, Selected: v.is(selected), NoFocus: true,
 		Style: style, StyleFunc: styleFunc, Children: []core.Node{slot, text},
 		OnPress: func(e core.PressEvent) {
@@ -945,7 +945,7 @@ func (v *View) refGroup(cx *core.Scope, key, label string, icon func() *core.SVG
 	if menu != nil {
 		heading.OnContextMenu = v.menuOn(cx, menu)
 	}
-	return base.Collapsible{Open: shown, Reveal: func() bool { return true }, Style: core.Style{FlexShrink: 0},
+	return base.Collapsible{Open: shown, Reveal: func() bool { return true }, Style: core.Style{FlexShrink: core.NoShrink},
 		Children: []core.Node{heading},
 		Content:  core.View{Style: core.Style{Gap: 1, Padding: core.Edges{Top: 2, Bottom: 2, Left: indentSpan}}, Children: rows}}
 }
@@ -953,7 +953,7 @@ func (v *View) refGroup(cx *core.Scope, key, label string, icon func() *core.SVG
 // disclosureArrow is a disclosure's arrow, pointing along the line and
 // turning down as open says it opens.
 func disclosureArrow(cx *core.Scope, open func() bool) core.Node {
-	style := core.Style{FlexShrink: 0, Width: core.Pt(arrowSlot), Height: core.Pt(arrowSlot), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}
+	style := core.Style{FlexShrink: core.NoShrink, Width: core.Pt(arrowSlot), Height: core.Pt(arrowSlot), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}
 	if !ui.ReduceMotion(cx) {
 		style.Transition = core.Transition{Duration: 200 * time.Millisecond, Easing: core.EaseOut, Properties: core.TransitionTransform}
 	}
@@ -1009,7 +1009,7 @@ func (v *View) refRows(cx *core.Scope, group string, filtering bool, nodes []*re
 		// than the arrow is, and its menu.
 		var menu func() []core.MenuItem
 		if _, remote := v.repo.remoteURLs[n.path]; remote && group == "remotes" {
-			children = append(children, core.View{Style: core.Style{FlexShrink: 0, Margin: core.Edges{Left: 2, Right: 4}},
+			children = append(children, core.View{Style: core.Style{FlexShrink: core.NoShrink, Margin: core.Edges{Left: 2, Right: 4}},
 				Children: []core.Node{ui.Icon(remoteIcon(v.repo.github, n.path), 14, colors.Text)}})
 			menu = func() []core.MenuItem { return v.remoteMenu(cx, n.path) }
 		}
@@ -1024,7 +1024,7 @@ func (v *View) refRows(cx *core.Scope, group string, filtering bool, nodes []*re
 		if menu != nil {
 			folder.OnContextMenu = v.menuOn(cx, menu)
 		}
-		rows = append(rows, base.Collapsible{Open: open, Reveal: func() bool { return true }, Style: core.Style{FlexShrink: 0},
+		rows = append(rows, base.Collapsible{Open: open, Reveal: func() bool { return true }, Style: core.Style{FlexShrink: core.NoShrink},
 			Children: []core.Node{folder},
 			Content:  core.View{Style: core.Style{Gap: 1, Padding: core.Edges{Top: 1}}, Children: v.refRows(cx, group, filtering, n.children, depth+1)}})
 	}

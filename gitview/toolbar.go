@@ -42,7 +42,7 @@ func (v *View) toolbarAction(cx *core.Scope, op string, icon func() *core.SVG, l
 	if count != nil {
 		children = append(children, core.Show{When: func() bool { return count() > 0 }, Then: func(cx *core.Scope) core.Node {
 			return core.Text{ContentFunc: func() string { return strconv.Itoa(count()) }, MaxLines: 1,
-				Style: core.Style{FontSize: 13, FlexShrink: 0}, StyleFunc: ui.Colored(colors.Muted)}
+				Style: core.Style{FontSize: 13, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)}
 		}})
 	}
 	disabled := v.is(func() bool { return !can() })
@@ -53,11 +53,11 @@ func (v *View) toolbarAction(cx *core.Scope, op string, icon func() *core.SVG, l
 			}
 		},
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Height: core.Pt(size), Padding: core.Symmetric(0, 12),
-			CornerRadius: size / 2, BorderWidth: 1, FlexShrink: 0, Disabled: &core.Style{Opacity: core.Alpha(0.45)}},
+			CornerRadius: size / 2, BorderWidth: 1, FlexShrink: core.NoShrink, Disabled: &core.Style{Opacity: core.Alpha(0.45)}},
 		StyleFunc: func() core.Style { return raisedFace(cx) },
 		Children:  children}
 	tip := func() string { v.track(); return v.ActionTooltip(op) }
-	return ui.Tooltip{TextFunc: tip, Trigger: button, Style: core.Style{FlexShrink: 0}}
+	return ui.Tooltip{TextFunc: tip, Trigger: button, Style: core.Style{FlexShrink: core.NoShrink}}
 }
 
 // raisedFace is a raised toolbar control's look: the surface

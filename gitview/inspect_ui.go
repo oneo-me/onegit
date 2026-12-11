@@ -98,22 +98,22 @@ func (v *View) commitList(cx *core.Scope, commits []Commit, choose func(hash str
 				}
 				c := commits[i]
 				hash := line(c.Short, 12, ui.Regular, colors.Muted)
-				hash.Style.Width, hash.Style.FlexShrink, hash.Style.FontFamily = core.Pt(72), 0, ui.Mono
+				hash.Style.Width, hash.Style.FlexShrink, hash.Style.FontFamily = core.Pt(72), core.NoShrink, ui.Mono
 				text := column(1, line(c.Subject, 13, ui.Regular, colors.Text),
 					line(c.Author+" · "+c.AuthorDate.Local().Format("2006-01-02 15:04"), 11.5, ui.Regular, colors.Muted))
-				text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, 1, core.Pt(0)
+				text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 				r := row8(hash, text)
 				r.Style.Height = core.Pt(42)
 				return r
 			})
 		},
-		Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(160)}}
+		Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinHeight: core.Pt(160)}}
 }
 
 // row8 lays out children in a row 8 points apart, filling the width.
 func row8(children ...core.Node) core.View {
 	r := row(8, children...)
-	r.Style.FlexGrow, r.Style.FlexShrink, r.Style.MinWidth, r.Style.Padding = 1, 1, core.Pt(0), core.Symmetric(0, 4)
+	r.Style.FlexGrow, r.Style.FlexShrink, r.Style.MinWidth, r.Style.Padding = 1, core.Shrink(1), core.Pt(0), core.Symmetric(0, 4)
 	return r
 }
 
@@ -165,7 +165,7 @@ func (v *View) blameDialogView(cx *core.Scope) core.Node {
 				heading := func(text string, width core.Points) core.Text {
 					t := line(text, 11, ui.Regular, colors.Muted)
 					if width > 0 {
-						t.Style.Width, t.Style.FlexShrink = core.Pt(width), 0
+						t.Style.Width, t.Style.FlexShrink = core.Pt(width), core.NoShrink
 					} else {
 						t.Style.FlexGrow = 1
 					}
@@ -185,7 +185,7 @@ func (v *View) blameDialogView(cx *core.Scope) core.Node {
 							return v.blameRow(cx, lines[i])
 						})
 					},
-					Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(160)}}
+					Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinHeight: core.Pt(160)}}
 				return core.View{Style: ui.FillRest.Merge(core.Style{Gap: 4}), Children: []core.Node{header, list}}
 			})}
 		},
@@ -203,7 +203,7 @@ func (v *View) blameRow(cx *core.Scope, l BlameLine) core.Node {
 	cell := func(text string, width core.Points, color func() core.Color, mono bool) core.Text {
 		t := line(text, 11.5, ui.Regular, color)
 		if width > 0 {
-			t.Style.Width, t.Style.FlexShrink = core.Pt(width), 0
+			t.Style.Width, t.Style.FlexShrink = core.Pt(width), core.NoShrink
 		} else {
 			t.Style.FlexGrow = 1
 		}

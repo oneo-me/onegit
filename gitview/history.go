@@ -478,15 +478,15 @@ func (v *View) findBar(cx *core.Scope) core.Node {
 			v.invalidate()
 		}
 		cx.OnKeyWith("escape", core.KeyOptions{When: core.KeyAlways}, closeBar)
-		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Padding: core.All(6), FlexShrink: 0}, Children: []core.Node{
+		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Padding: core.All(6), FlexShrink: core.NoShrink}, Children: []core.Node{
 			ui.Input{Value: func() string { v.track(); return h.search }, AutoFocus: true, Label: v.text("search_history"), Placeholder: v.text("search_history_placeholder"),
-				TestID: "find", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
+				TestID: "find", Style: core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 				OnChange: func(s string) {
 					h.search = s
 					v.findCommits()
 				},
 				OnSubmit: func(string) { v.stepMatch(false) }},
-			core.Text{ContentFunc: count, MaxLines: 1, Style: core.Style{FontSize: 12, FlexShrink: 0}, StyleFunc: ui.Colored(colors.Muted)},
+			core.Text{ContentFunc: count, MaxLines: 1, Style: core.Style{FontSize: 12, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)},
 			v.iconButton(v.text("find_previous"), lucide.ChevronUp, 24, nil, v.is(func() bool { return len(h.matches) == 0 }), func() { v.stepMatch(true) }, "find-previous"),
 			v.iconButton(v.text("find_next"), lucide.ChevronDown, 24, nil, v.is(func() bool { return len(h.matches) == 0 }), func() { v.stepMatch(false) }, "find-next"),
 			v.iconButton(v.text("close_details"), lucide.X, 24, nil, nil, closeBar, "find-close"),
@@ -515,7 +515,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		c := at()
 		return look{hash: c.Hash, upstream: v.tracking.Upstream, refs: strings.Join(c.Refs, "\n"), column: item().Row.Column}
 	})
-	subject := core.Text{ContentFunc: func() string { return at().Subject }, MaxLines: 1, Style: core.Style{FontSize: 13, FlexShrink: 1, MinWidth: core.Pt(0)},
+	subject := core.Text{ContentFunc: func() string { return at().Subject }, MaxLines: 1, Style: core.Style{FontSize: 13, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		StyleFunc: func() core.Style {
 			s := core.Style{Color: colors.Text()}
 			if c := at(); c.Hash != "" && c.Hash == v.repo.head {
@@ -525,7 +525,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		}}
 	mutedText := func(fn func() string, width core.Points, style core.Style) core.Node {
 		return core.Text{ContentFunc: fn, MaxLines: 1, StyleFunc: ui.Colored(colors.Muted),
-			Style: core.Style{FontSize: 12, Width: core.Pt(width), FlexShrink: 0}.Merge(style)}
+			Style: core.Style{FontSize: 12, Width: core.Pt(width), FlexShrink: core.NoShrink}.Merge(style)}
 	}
 	author := core.NewMemo(cx, func() string {
 		c := at()
@@ -536,7 +536,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 		}
 		return b.String()
 	})
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Height: core.Pt(commitgraph.RowHeight)},
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), Height: core.Pt(commitgraph.RowHeight)},
 		OnContextMenu: func(e core.ContextMenuEvent) {
 			if c := core.Untracked(cx, at); c.Hash != "" {
 				v.popup(cx, e.PagePosition, v.commitMenu(cx, c))
@@ -547,7 +547,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 				MergeStyleFunc: func() core.Style {
 					return core.Style{Hover: &core.Style{Background: ui.Alpha(graphColor(item().Row.Line), 0.22)}}
 				}},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(0),
 				Gap: 6, Padding: core.Edges{Left: 4}}, Children: []core.Node{
 				core.Dynamic(func(cx *core.Scope) core.Node {
 					l := pills.Get()
@@ -557,16 +557,16 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 					// Refs give way to the subject rather than hiding it.
 					var node core.Node
 					cx.Untrack(func() {
-						node = core.View{Style: core.Style{Direction: core.Row, FlexShrink: 1, MinWidth: core.Pt(0), MaxWidth: core.Pt(320), Gap: 4, Overflow: core.Hidden},
+						node = core.View{Style: core.Style{Direction: core.Row, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0), MaxWidth: core.Pt(320), Gap: 4, Overflow: core.Hidden},
 							Children: v.refPills(cx, strings.Split(l.refs, "\n"), l.upstream, l.column)}
 					})
 					return node
 				}),
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: 1, FlexBasis: core.Pt(0), MinWidth: core.Pt(120), Gap: 4},
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), FlexBasis: core.Pt(0), MinWidth: core.Pt(120), Gap: 4},
 					Children: []core.Node{subject, core.Show{When: func() bool { return at().Body != "" }, Then: func(cx *core.Scope) core.Node {
 						return ui.Icon(lucide.CornerDownLeft, 12, colors.Faint)
 					}}}},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Width: core.Pt(140), FlexShrink: 0, Gap: 6}, Children: []core.Node{
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Width: core.Pt(140), FlexShrink: core.NoShrink, Gap: 6}, Children: []core.Node{
 					core.Dynamic(func(cx *core.Scope) core.Node {
 						author.Get()
 						var node core.Node
@@ -574,7 +574,7 @@ func (v *View) commitRow(cx *core.Scope, item func() commitgraph.Item) core.Node
 						return node
 					}),
 					core.Text{ContentFunc: func() string { return at().Author }, MaxLines: 1, StyleFunc: ui.Colored(colors.Muted),
-						Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+						Style: core.Style{FontSize: 12, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}},
 				}},
 				mutedText(func() string { return at().Short }, 64, core.Style{FontFamily: ui.Mono}),
 				mutedText(func() string { return at().AuthorDate.Local().Format("2006-01-02 15:04") }, 112,
@@ -613,7 +613,7 @@ func (v *View) refPills(cx *core.Scope, refs []string, upstream string, column i
 		}
 		label := ui.Text(name, 11, weight, colors.Text)
 		label.MaxLines = 1
-		pills = append(pills, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: 0, Gap: 4,
+		pills = append(pills, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(18), FlexShrink: core.NoShrink, Gap: 4,
 			Padding: core.Symmetric(0, 6), CornerRadius: 5, BorderWidth: 1},
 			StyleFunc: func() core.Style {
 				border, background := refColors(column, cx.Dark())
@@ -655,7 +655,7 @@ func (v *View) commitDetails(cx *core.Scope) core.Node {
 			v.selectCommit(h.selected)
 		}}
 	var start core.Points
-	bar := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.All(6), FlexShrink: 0, Cursor: core.CursorRowResize},
+	bar := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.All(6), FlexShrink: core.NoShrink, Cursor: core.CursorRowResize},
 		OnPan: func(e core.PanEvent) {
 			if e.Phase == core.GestureBegan {
 				start = h.panelHeight()
@@ -711,9 +711,9 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 	colors := ui.ColorsOf(cx)
 	field := func(label string, value ...core.Node) core.Node {
 		l := line(label, 12, ui.Regular, colors.Muted)
-		l.Style.Width, l.Style.FlexShrink = core.Pt(88), 0
+		l.Style.Width, l.Style.FlexShrink = core.Pt(88), core.NoShrink
 		values := row(6, value...)
-		values.Style.FlexGrow, values.Style.FlexShrink, values.Style.MinWidth = 1, 1, core.Pt(0)
+		values.Style.FlexGrow, values.Style.FlexShrink, values.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 		return row(12, l, values)
 	}
 	person := func(role, name, email string, date time.Time) core.Node {
@@ -724,9 +724,9 @@ func (v *View) commitMessage(cx *core.Scope, commit Commit, column int) core.Nod
 		if !date.IsZero() {
 			lines = append(lines, line(date.Local().Format("2006-01-02 15:04:05 -0700"), 12, ui.Regular, colors.Muted))
 		}
-		text := core.View{Selectable: true, Style: core.Style{Gap: 2, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: lines}
+		text := core.View{Selectable: true, Style: core.Style{Gap: 2, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, Children: lines}
 		r := row(10, v.avatarView(cx, name, email, 36), text)
-		r.Style.FlexGrow, r.Style.FlexShrink, r.Style.FlexBasis, r.Style.MinWidth = 1, 1, core.Pt(0), core.Pt(0)
+		r.Style.FlexGrow, r.Style.FlexShrink, r.Style.FlexBasis, r.Style.MinWidth = 1, core.Shrink(1), core.Pt(0), core.Pt(0)
 		return r
 	}
 	people := []core.Node{person(v.text("commit_author"), commit.Author, commit.AuthorEmail, commit.AuthorDate)}

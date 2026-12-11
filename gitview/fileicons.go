@@ -131,7 +131,7 @@ func fileIcon(cx *core.Scope, name string, size core.Points) core.Node {
 		c, _ := core.ParseColor(k.color)
 		color = ui.Fixed(c)
 	}
-	return core.View{Style: core.Style{FlexShrink: 0}, Children: []core.Node{ui.Icon(k.icon, size, color)}}
+	return core.View{Style: core.Style{FlexShrink: core.NoShrink}, Children: []core.Node{ui.Icon(k.icon, size, color)}}
 }
 
 // changeTreeRow is the content of a changes tree row: a folder icon and a
@@ -170,6 +170,6 @@ func changeTreeRow(cx *core.Scope, name string, status byte, added, deleted int,
 		}
 	}
 	r := row(6, children...)
-	r.Style.FlexGrow, r.Style.FlexShrink, r.Style.MinWidth = 1, 1, core.Pt(0)
+	r.Style.FlexGrow, r.Style.FlexShrink, r.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 	return r
 }

@@ -285,7 +285,7 @@ func (s *settings) settingsDialog(cx *core.Scope) core.Node {
 		OnOpenChange: func(open bool, _ reason) { s.open = open; s.invalidate() },
 		Content: func(narrow func() bool) core.Node {
 			problem := core.Show{When: func() bool { s.track(); return s.problem != "" }, Then: func(cx *core.Scope) core.Node {
-				return core.View{Style: core.Style{Padding: core.All(16), FlexShrink: 0}, Children: []core.Node{
+				return core.View{Style: core.Style{Padding: core.All(16), FlexShrink: core.NoShrink}, Children: []core.Node{
 					core.Text{ContentFunc: func() string { s.track(); return s.problem }, Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Danger)},
 				}}
 			}}

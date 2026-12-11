@@ -111,7 +111,7 @@ func (s *settings) worktreeSidebar(cx *core.Scope) core.Node {
 		return core.View{Style: core.Style{Gap: 4, Padding: core.Edges{Top: 6, Right: 8, Bottom: 6, Left: 6}}, Children: s.sidebarRows(cx)}
 	})
 	return core.View{Style: ui.FillRest, Children: []core.Node{
-		core.View{Style: core.Style{Padding: core.Symmetric(0, 8), FlexShrink: 0}, Children: []core.Node{s.commandTrigger(cx)}},
+		core.View{Style: core.Style{Padding: core.Symmetric(0, 8), FlexShrink: core.NoShrink}, Children: []core.Node{s.commandTrigger(cx)}},
 		ui.ScrollView{Style: ui.FillRest, Children: []core.Node{rows}},
 	}}
 }
@@ -187,9 +187,9 @@ func (s *settings) projectGroup(cx *core.Scope, id, label string, expanded **boo
 		key = "pinned"
 	}
 	title := ui.Text(label, sidebarHeading, ui.Bold, colors.Muted)
-	title.MaxLines, title.Style.FlexShrink, title.Style.MinWidth = 1, 1, core.Pt(0)
+	title.MaxLines, title.Style.FlexShrink, title.Style.MinWidth = 1, core.Shrink(1), core.Pt(0)
 	heading := core.View{Role: core.RoleButton, Label: label, TestID: key, NoFocus: true, Expanded: open,
-		Style: core.Style{Direction: core.Row, AlignSelf: core.AlignStart, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: 1, MinWidth: core.Pt(0),
+		Style: core.Style{Direction: core.Row, AlignSelf: core.AlignStart, AlignItems: core.AlignCenter, Gap: 4, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0),
 			Padding: core.Edges{Top: 4, Right: 8, Bottom: 4, Left: 10}, CornerRadius: 8, Cursor: core.CursorDefault},
 		OnPress: func(core.PressEvent) {
 			next := !open()
@@ -203,10 +203,10 @@ func (s *settings) projectGroup(cx *core.Scope, id, label string, expanded **boo
 	if count > 0 {
 		// The count's padding centers it on the label.
 		number := ui.Text(strconv.Itoa(count), sidebarHeading, ui.Regular, colors.Muted)
-		number.Style.Padding, number.Style.FlexShrink = core.Edges{Top: 4, Right: 8, Bottom: 4}, 0
+		number.Style.Padding, number.Style.FlexShrink = core.Edges{Top: 4, Right: 8, Bottom: 4}, core.NoShrink
 		header = append(header, ui.Spacer{}, number)
 	}
-	group := core.View{TestID: key + "-group", Style: core.Style{CornerRadius: 8, FlexShrink: 0},
+	group := core.View{TestID: key + "-group", Style: core.Style{CornerRadius: 8, FlexShrink: core.NoShrink},
 		OnLayout: func(b core.Bounds) {
 			if s.groupFrames == nil {
 				s.groupFrames = map[string]core.Bounds{}
@@ -261,7 +261,7 @@ const sidebarHeading = 10.4
 // disclosureArrow is a disclosure's arrow, pointing along the line and
 // turning down as open says it opens.
 func disclosureArrow(cx *core.Scope, open func() bool) core.Node {
-	style := core.Style{FlexShrink: 0, Width: core.Pt(16), Height: core.Pt(16), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}
+	style := core.Style{FlexShrink: core.NoShrink, Width: core.Pt(16), Height: core.Pt(16), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}
 	if !ui.ReduceMotion(cx) {
 		style.Transition = core.Transition{Duration: 200 * time.Millisecond, Easing: core.EaseOut, Properties: core.TransitionTransform}
 	}
@@ -315,13 +315,13 @@ func (s *settings) projectRow(cx *core.Scope, node *projectNode, depth int, visi
 		svg, _ := core.ParseSVG(img)
 		switch {
 		case img != nil && strings.EqualFold(filepath.Ext(node.Icon), ".svg") && svg != nil:
-			lead = core.Icon{SVG: svg, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: 0}}
+			lead = core.Icon{SVG: svg, Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), FlexShrink: core.NoShrink}}
 		case img != nil:
 			lead = core.Image{Source: core.ImageSource{Data: img}, ResizeMode: core.Contain, ElementsHidden: true,
-				Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: size * .2, FlexShrink: 0}}
+				Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: size * .2, FlexShrink: core.NoShrink}}
 		default:
 			// A blank tile holds the place of a project without an icon.
-			lead = core.View{Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: size * .2, FlexShrink: 0},
+			lead = core.View{Style: core.Style{Width: core.Pt(size), Height: core.Pt(size), CornerRadius: size * .2, FlexShrink: core.NoShrink},
 				StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Muted(), .18)} }}
 		}
 	case folder && node.Open:
@@ -330,10 +330,10 @@ func (s *settings) projectRow(cx *core.Scope, node *projectNode, depth int, visi
 		lead = ui.Icon(lucide.Folder, size, colors.Muted)
 	}
 	text := ui.Text(label, 13, ui.Regular, colors.Text)
-	text.MaxLines, text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, 1, 1, core.Pt(0)
+	text.MaxLines, text.Style.FlexGrow, text.Style.FlexShrink, text.Style.MinWidth = 1, 1, core.Shrink(1), core.Pt(0)
 	row := core.View{Role: core.RoleButton, Label: label, TestID: "project:" + node.Path, NoFocus: true,
 		Selected: func() bool { s.track(); return s.selectedProject == node },
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0,
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: core.NoShrink,
 			Padding: core.Edges{Top: 7, Bottom: 7, Left: 8 + 16*core.Points(depth), Right: 8}, CornerRadius: 8, Cursor: core.CursorDefault},
 		StyleFunc: func() core.Style { return core.Style{Selected: &core.Style{Background: ui.Alpha(colors.Text(), 0.1)}} },
 		OnPress: func(core.PressEvent) {

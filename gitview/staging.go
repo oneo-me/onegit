@@ -206,8 +206,8 @@ func (v *View) areaList(cx *core.Scope, p *filePane, area Area) core.Node {
 	title := line(label, 12, ui.Bold, colors.Muted)
 	title.Style.FlexGrow = 1
 	count := core.Text{ContentFunc: func() string { v.track(); return strconv.Itoa(len(areaFiles(p, area))) }, MaxLines: 1,
-		Style: core.Style{FontSize: 11.5, FlexShrink: 0}, StyleFunc: ui.Colored(colors.Muted)}
-	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Padding: core.Edges{Top: 8, Right: 18, Bottom: 4, Left: 18}, FlexShrink: 0},
+		Style: core.Style{FontSize: 11.5, FlexShrink: core.NoShrink}, StyleFunc: ui.Colored(colors.Muted)}
+	header := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Padding: core.Edges{Top: 8, Right: 18, Bottom: 4, Left: 18}, FlexShrink: core.NoShrink},
 		TestID: "area-" + strconv.Itoa(int(area)),
 		OnContextMenu: v.menuOn(cx, func() []core.MenuItem {
 			files := areaFiles(p, area)
@@ -448,7 +448,7 @@ func (v *View) commitBox(cx *core.Scope, p *filePane) core.Node {
 		}
 		return row(4, b, push)
 	})
-	return core.View{Style: core.Style{Gap: 8, Padding: core.All(8), FlexShrink: 0}, Children: []core.Node{message, amend, buttons}}
+	return core.View{Style: core.Style{Gap: 8, Padding: core.All(8), FlexShrink: core.NoShrink}, Children: []core.Node{message, amend, buttons}}
 }
 
 // headMessage is the checked out commit's message, which amending offers.

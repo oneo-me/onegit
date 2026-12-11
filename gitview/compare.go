@@ -60,13 +60,13 @@ func (v *View) compareLabel() string {
 func (v *View) compareView(cx *core.Scope) core.Node {
 	colors := ui.ColorsOf(cx)
 	label := core.Text{ContentFunc: func() string { v.track(); return v.compareLabel() }, MaxLines: 1,
-		Style: core.Style{FontSize: 12.5, FontWeight: ui.Bold, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Text)}
+		Style: core.Style{FontSize: 12.5, FontWeight: ui.Bold, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Text)}
 	closeButton := ui.Button{Text: v.text("close_details"), Variant: ui.ButtonGhost, Size: ui.SizeSmall, TestID: "close-compare", OnPress: func() {
 		v.section, v.ref = sectionCommits, ""
 		v.targetChanged()
 	}}
 	header := row(8, ui.Icon(lucide.GitCompare, 15, colors.Accent), label, closeButton)
-	header.Style.Padding, header.Style.FlexShrink = core.Symmetric(6, 8), 0
+	header.Style.Padding, header.Style.FlexShrink = core.Symmetric(6, 8), core.NoShrink
 	return core.View{Style: ui.FillRest, Children: []core.Node{header, hairline(cx), v.filesView(cx, v.compare.files, v.text("no_changes"))}}
 }
 

@@ -47,7 +47,7 @@ Onegit 尚未发布，请按[开发](#开发)从源码构建。运行时需能�
 
 ## 开发
 
-需要 macOS、Go 1.27.3 或更新版本及 Xcode。[NSGo](https://github.com/nsgo-dev/nsgo) CLI 是 [go.mod](go.mod) 中声明的 Go 工具依赖，无需全局安装。
+需要 macOS、Go 1.27.5 或更新版本及 Xcode。[NSGo](https://github.com/nsgo-dev/nsgo) CLI 是 [go.mod](go.mod) 中声明的 Go 工具依赖，无需全局安装。
 
 在仓库根目录运行：
 

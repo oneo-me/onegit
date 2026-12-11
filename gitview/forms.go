@@ -107,8 +107,8 @@ func formField(cx *core.Scope, width core.Points, label string, disabled func() 
 	colors := ui.ColorsOf(cx)
 	text := ui.Text(label, 13, ui.Regular, colors.Text)
 	text.MaxLines = 1
-	text.Style.Width, text.Style.FlexShrink, text.Style.TextAlign = core.Pt(width), 0, core.TextAlignEnd
-	values := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
+	text.Style.Width, text.Style.FlexShrink, text.Style.TextAlign = core.Pt(width), core.NoShrink, core.TextAlignEnd
+	values := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		Children: value}
 	r := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{text, values}}
 	if disabled != nil {
@@ -156,7 +156,7 @@ func (v *View) toggle(cx *core.Scope, on *bool, label string, changed func()) co
 // unless nil, runs on Return.
 func (v *View) textField(value *string, label, placeholder string, focus bool, submit func(), testID string) core.Node {
 	field := ui.Input{Value: func() string { v.watch(); return *value }, Label: label, Placeholder: placeholder, AutoFocus: focus, TestID: testID,
-		Style:    core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
+		Style:    core.Style{FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		OnChange: func(s string) { *value = s; v.edited() }}
 	if submit != nil {
 		field.OnSubmit = func(s string) {
@@ -193,7 +193,7 @@ func radios[T comparable](v *View, value *T, label string, choices []radioChoice
 // selectField chooses value among options, running changed after a
 // choice unless it is nil.
 func selectField[T comparable](v *View, value *T, label string, options []ui.Option[T], changed func(), testID string) core.Node {
-	return ui.Select[T]{Options: options, Label: label, TestID: testID, Style: core.Style{Width: core.Pct(100), FlexShrink: 1, MinWidth: core.Pt(0)},
+	return ui.Select[T]{Options: options, Label: label, TestID: testID, Style: core.Style{Width: core.Pct(100), FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		Value: func() T { v.watch(); return *value },
 		OnChange: func(t T) {
 			*value = t

@@ -491,7 +491,7 @@ func (v *View) fileRow(cx *core.Scope, p *filePane, area Area, key func() string
 		})
 		return out
 	})
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)},
 		OnContextMenu: func(e core.ContextMenuEvent) {
 			k := key()
 			if area != AreaAll {
@@ -587,7 +587,7 @@ func (v *View) textView(cx *core.Scope, p *filePane) core.Node {
 	if p.file.Status != 'U' {
 		return view
 	}
-	hint := core.View{Style: core.Style{Padding: core.Symmetric(4, 8), FlexShrink: 0},
+	hint := core.View{Style: core.Style{Padding: core.Symmetric(4, 8), FlexShrink: core.NoShrink},
 		StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(colors.Warn(), 0.08)} },
 		Children:  []core.Node{muted(cx, v.text("conflict_hint"), 12)}}
 	return core.View{Style: ui.FillRest, Children: []core.Node{hint, view}}
@@ -599,7 +599,7 @@ func (v *View) textView(cx *core.Scope, p *filePane) core.Node {
 func (v *View) fileHeader(cx *core.Scope, p *filePane) core.Node {
 	colors := ui.ColorsOf(cx)
 	name := core.Text{ContentFunc: func() string { v.track(); return p.path }, MaxLines: 1, Selectable: core.SelectableOn,
-		Style: core.Style{FontSize: 13, FontWeight: ui.Bold, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Text)}
+		Style: core.Style{FontSize: 13, FontWeight: ui.Bold, FlexGrow: 1, FlexShrink: core.Shrink(1), MinWidth: core.Pt(0)}, StyleFunc: ui.Colored(colors.Text)}
 	wrap := core.Show{When: func() bool { v.track(); return p.compared || p.text != nil }, Then: func(cx *core.Scope) core.Node {
 		return v.iconButton(v.text("wrap_lines"), lucide.TextWrap, 28, func() bool { v.track(); return v.state.DiffWrap }, nil, func() {
 			v.state.DiffWrap = !v.state.DiffWrap
@@ -608,7 +608,7 @@ func (v *View) fileHeader(cx *core.Scope, p *filePane) core.Node {
 		}, "wrap-lines")
 	}}
 	bar := row(8, name, wrap)
-	bar.Style.Height, bar.Style.FlexShrink, bar.Style.Padding = core.Pt(36), 0, core.Edges{Left: 12, Right: 8}
+	bar.Style.Height, bar.Style.FlexShrink, bar.Style.Padding = core.Pt(36), core.NoShrink, core.Edges{Left: 12, Right: 8}
 	return core.Group{bar, hairline(cx)}
 }
 
@@ -632,7 +632,7 @@ func (v *View) imageComparison(cx *core.Scope, p *imagePreview, labels bool) cor
 			title = t
 		}
 		size := line(fmt.Sprintf("%d × %d", side.image.width, side.image.height), 12, ui.Regular, colors.Muted)
-		size.Style.FlexShrink = 0
+		size.Style.FlexShrink = core.NoShrink
 		var picture core.Node
 		if side.image.svg != nil {
 			picture = core.Icon{SVG: side.image.svg, Label: side.label, Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}}

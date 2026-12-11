@@ -232,7 +232,7 @@ func (v *View) applyStashDialog(cx *core.Scope) core.Node {
 		body: func(cx *core.Scope) []core.Node {
 			colors := ui.ColorsOf(cx)
 			name := line(d.stash.Name, 13, ui.Regular, colors.Muted)
-			name.Style.FlexShrink = 0
+			name.Style.FlexShrink = core.NoShrink
 			drop := !v.state.StashKeepApplied
 			return []core.Node{
 				formField(cx, syncLabelWidth, v.text("stash_apply_stash"), nil,

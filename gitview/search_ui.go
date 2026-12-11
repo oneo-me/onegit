@@ -76,7 +76,7 @@ func (v *View) historySearchDialogView(cx *core.Scope) core.Node {
 				{Value: SearchPath, Label: v.text("search_path")},
 				{Value: SearchContent, Label: v.text("search_content")},
 			}
-			typeField := ui.Select[SearchType]{Options: types, Label: v.text("search_type"), TestID: "search-type", Style: core.Style{Width: core.Pt(136), FlexShrink: 0},
+			typeField := ui.Select[SearchType]{Options: types, Label: v.text("search_type"), TestID: "search-type", Style: core.Style{Width: core.Pt(136), FlexShrink: core.NoShrink},
 				Value: func() SearchType { v.watch(); return d.typ }, OnChange: func(t SearchType) { d.typ = t; v.edited() }}
 			allRefs := d.scope == SearchRepository
 			options := row(12, typeField, v.toggle(cx, &allRefs, v.text("search_all_refs"), func() {
